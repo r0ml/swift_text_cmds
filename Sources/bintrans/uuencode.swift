@@ -144,7 +144,7 @@ extension bintrans {
 //        fstat(fh.rawValue, &sb)
 
 
-        if let sb = try? FileMetadata(for: fh) {
+        if let sb = try? fh.stat() {
 
           //        let RWX = S_IRWXU|S_IRWXG|S_IRWXO
           mode = sb.permissions

@@ -422,13 +422,13 @@ extension bintrans {
     else {
       var flags = FileDescriptor.OpenOptions.create.union(.exclusiveCreate)
       do {
-        var st = try FileMetadata(for: FilePath(d.outFile))
+        var st = try FilePath(d.outFile).stat()
 //      if (Darwin.lstat(d.outFile, &st) == 0) {
-        if d.options.iflag && st.filetype != .fifo {
+        if d.options.iflag && st.type != .fifo {
           warnc(errno_h.EEXIST, "\(d.inFile): \(d.outFile)")
           return 0
         }
-        switch st.filetype {
+        switch st.type {
           case .regular:
             flags.insert(.noFollow)
             flags.insert(.truncate)
@@ -470,7 +470,7 @@ extension bintrans {
             return 1
         }
       } catch let e {
-        if e.code != ENOENT {
+        if e.rawValue != ENOENT {
           warn("\(d.inFile): \(d.outFile)")
           return 1
         }

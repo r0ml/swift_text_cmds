@@ -59,6 +59,7 @@ import ShellTesting
 
   @Test("Checks symbolic link recursion") func recurse_symlink() async throws {
     let dir = try tmpdir("test")
+    defer { rm(dir) }
     rm(dir)
     let _ = try tmpfile("test/c/match", "Test string\n")
     let f2 = try tmpdir("test/c/d")
@@ -70,7 +71,6 @@ import ShellTesting
     //    let expected = try fileContents("d_recurse_symlink.out")
     //    let exp2 = try fileContents("d_recurse_symlink.err")
     try await run(status: 0, output: /test\/c\/match:Test string/, error: /test\/c\/d\/d: recursive directory loop/, args: "-rS", "string", dir)
-    rm(dir)
   }
 
   @Test("Checks word-regexps-1") func word_regexps1() async throws {
@@ -181,30 +181,29 @@ import ShellTesting
         //        , .disabled("On macOS, zgrep is not a wrapper script")
   ) func zgrep_combined_flags() async throws {
     let inf = try tmpfile("test3", "foo bar\n")
-
+    defer { rm(inf) }
     try await run(output: "foo bar\n", args: "-Z", "-we", "foo", inf)
 
     try await run(withStdin: FileDescriptor(forReading: "/dev/null"), output: "foo bar\n", args: "-Z", "-wefoo", inf)
-    rm(inf)
   }
 
   @Test("Checks for zgrep wrapper problems with -e PATTERN (PR 247126)") func zgrep_eflag() async throws {
     let inf = try tmpfile("test4", "foo bar\n")
+    defer { rm(inf) }
     let null = try FileDescriptor(forReading: "/dev/null")
     try await run(withStdin: null, output: "foo bar\n", args: "-Z", "-e", "foo bar", inf)
 
     try await run(withStdin: null, output: "foo bar\n", args: "-Z", "--regexp=foo bar",  inf)
-    rm(inf)
   }
 
   @Test("Checks for zgrep wrapper problems with -f FILE (PR 247126)", arguments: [false, true]) func zgrep_fflag(_ lo : Bool) async throws {
     let inf = try tmpfile("test5", "foobar\n")
     let inf2 = try tmpfile("pattern", "foo\n")
+    defer { rm(inf, inf2) }
     let null = try FileDescriptor(forReading: "/dev/null")
     try await run(withStdin: null, output: "foobar\n", args:
                     lo ? ["-Z","--file=\(inf2.string)", inf]
                   : ["-Z", "-f", inf2, inf])
-    rm(inf, inf2)
   }
 
   @Test("Checks for zgrep wrapper problems with --ignore-case reading from stdin (PR 247126)") func zgrep_long_eflag() async throws {
@@ -213,14 +212,14 @@ import ShellTesting
 
   @Test("Checks for zgrep wrapper problems with multiple -e flags (PR 247126)") func zgrep_multiple_eflags() async throws {
     let inf = try tmpfile("test6", "foobar\n")
+    defer { rm(inf) }
     try await run(output: "foobar\n", args: "-Z", "-e", "foo", "-e", "xxx", inf)
-    rm(inf)
   }
 
   @Test("Checks for zgrep wrapper problems with empty -e flags pattern (PR 247126)") func zgrep_empty_eflag() async throws {
     let inf = try tmpfile("test7", "foobar\n")
+    defer { rm(inf) }
     try await run(output: "foobar\n", args: "-Z", "-e", "", inf)
-    rm(inf)
   }
 
   @Test("Checks that -s flag suppresses error messages about nonexistent files") func nonexistent() async throws {
@@ -274,8 +273,8 @@ import ShellTesting
   @Test("Check that we actually get a match with -x flag (PR 180998)") func xflag() async throws {
     let pf = try tmpfile("pattern_file", ((1...128).map { String($0) + "\n"}).joined() )
     let mf = try tmpfile("match_file", "128\n")
+    defer { rm(pf, mf) }
     try await run(output: "128\n", args: "-xf", pf, mf)
-    rm(pf, mf)
   }
 
   @Test("Check --color support") func color() async throws {
@@ -289,17 +288,17 @@ import ShellTesting
   ]) func color_b(_ f : Bool) async throws {
     let inf = try inFile("d_color_b.in")
     let grepfile = try tmpfile("grepfile", "abcd*\nabc$\n^abc\n")
+    defer { rm(grepfile) }
     let expected = try fileContents("d_color_\(f ? "b":"c").out")
 
     try await run(output: expected, args: "--color=\(f ? "auto":"always")", "-f", grepfile, inf)
-    rm(grepfile)
   }
 
   @Test("Check for handling of a null byte in empty file, specified by -f (PR 202022)") func f_file_empty() async throws {
     let inf = try inFile("d_f_file_empty.in")
     let nulpat = try tmpfile("nulpat", "\0\n")
+    defer { rm(nulpat) }
     try await run(status: 1, args: "-f", nulpat, inf)
-    rm(nulpat)
   }
 
   @Test("Check proper handling of escaped vs. unescaped do expressions (PR 175314)") func escmap() async throws {
@@ -324,12 +323,12 @@ import ShellTesting
   @Test("Check for proper handling of -w with an empty pattern (PR 105221)",
         arguments: ["", "qaz"], [false, true]) func wflag_emptypat(_ fc : String, _ vflag : Bool) async throws {
     let test = try tmpfile("test", fc + (vflag ? "\n" : ""))
+    defer { rm(test) }
     if vflag {
       try await run(output: fc + "\n", args: "-vw" , "-e", "", test)
     } else {
       try await run(status: 1, output: "", args: "-w", "-e", "", test)
     }
-    rm(test)
   }
 
   @Test("Check for handling of an invalid empty pattern with -x") func xflag_emptypat() async throws {
@@ -337,12 +336,11 @@ import ShellTesting
     let test2 = try tmpfile("test2", "\n")
     let test3 = try tmpfile("test3", "qaz")
     let test4 = try tmpfile("test4", " qaz\n")
-
+    defer { rm(test1, test2, test3, test4) }
     try await run(status: 1, output: "", args: "-x", "-e", "", test1)
     try await run(output: "\n", args: "-x", "-e", "", test2)
     try await run(status: 1, output: "", args: "-x", "-e", "", test3)
     try await run(status: 1, output: "", args: "-x", "-e", "", test4)
-    rm(test1, test2, test3, test4)
   }
 
   @Test("Simple checks that grep -x with an empty pattern isn't matching every line.") func xflag_emptypat2() async throws {
@@ -367,6 +365,7 @@ import ShellTesting
     let spacelines = " \n \n"
     let patlist1 = try tmpfile("patlist1", "foo\n\nbar\n\nbaz\n")
     let patlist2 = try tmpfile("patlist2", "foo\n\nba\n\nbaz\n")
+    defer { rm(patlist1, patlist2) }
     let matches_not2 = "foo\n\n\nbaz\n"
 
     switch n {
@@ -378,13 +377,12 @@ import ShellTesting
       case 5: try await run(withStdin: target_spacelines, output: spacelines, args: "-Fxvf", patlist1)
       default: break
     }
-    rm(patlist1, patlist2)
   }
 
   @Test("Check for proper handling of empty pattern files (PR 253209)") func emptyfile() async throws {
     let epatfile = try tmpfile("epatfile", "")
+    defer { rm(epatfile) }
     try await run(withStdin: "blubb\n", status: 1, output: "", args: "-Ff", epatfile)
-    rm(epatfile)
   }
 
   @Test("Check for proper handling of lines with excessive matches (PR 218811") func excessive_matches() async throws {
@@ -499,12 +497,13 @@ import ShellTesting
 
   @Test("Check for no match (-c, -l, -L, -q) flags not producing line matches or context (4) (PR 219077) (2)", arguments: ["-B", "-C", "-A"]) func grep_nomatch_flags4(_ f : String) async throws {
     let test1 = try tmpfile("test1", "A\nB\nC\n")
+    defer { rm(test1) }
     try await run(output: "", args: "-q", f, "1", "-e", "B", test1)
-    rm(test1)
   }
 
   @Test("Check for handling of invalid context arguments", arguments: Array(1...6) ) func badcontext(_ n : Int) async throws {
     let test1 = try tmpfile("test1", "A\nB\nC\n")
+    defer { rm(test1) }
     switch n {
       case 1: try await run(status: 2, error: /context argument must be non-negative/, args: "-A", "-1", "B", test1)
       case 2: try await run(status: 2, error: /context argument must be non-negative/, args: "-B", "-1", "B", test1)
@@ -515,7 +514,6 @@ import ShellTesting
       default:
         break
     }
-    rm(test1)
   }
 
   @Test("Check output for binary flags (-a, -I, -U, --binary-files)", arguments:
@@ -537,6 +535,7 @@ import ShellTesting
 
     let test1 = try tmpfile("test1", "A\0B\0C")
     let test2 = try tmpfile("test2", "A\n\0B\n\0C")
+    defer { rm(test1, test2) }
     switch n {
         // Binary, -a, no newlines
       case 1: try await run(output: "A\0B\0C\n", args: "-a", "B", test1)
@@ -556,18 +555,17 @@ import ShellTesting
       default:
         break
     }
-    rm(test1, test2)
   }
 
   @Test("Check basic matching with --mmap flag", arguments: [1, 2]) func mmap(_ n : Int) async throws {
     let test1 = try tmpfile("test1", "A\nB\nC\n")
+    defer { rm(test1) }
     switch n {
       case 1: try await run(output: "B\n", args: "--mmap", "-oe", "B", test1)
       case 2:try await run(status: 1, args: "--mmap", "-e", "Z", test1)
       default:
         break
     }
-    rm(test1)
   }
 
   @Test("Check proper behavior of matching all with an empty string", arguments: [0,1,2] ) func matchall(_ n : Int) async throws {
@@ -585,25 +583,25 @@ import ShellTesting
 
   @Test("Check proper behavior of matching with an empty string (2)") func matchall2() async throws {
     let test1 = try tmpfile("test1", "")
+    defer { rm(test1) }
     try await run(status: 1, args: "", test1)
-    rm(test1)
   }
 
   @Test("Check proper behavior with multiple patterns supplied to fgrep") func fgrep_multipatterns() async throws {
     let test1 = try tmpfile("test1", "Foo\nBar\nBaz")
+    defer { rm(test1) }
     try await run(output: "Foo\nBaz\n", args: "-F", "-e", "Foo", "-e", "Baz", test1)
     try await run(output: "Foo\nBaz\n", args: "-F", "-e", "Baz", "-e", "Foo", test1)
     try await run(output: "Bar\nBaz\n", args: "-F", "-e", "Bar", "-e", "Baz", test1)
-    rm(test1)
   }
 
   @Test("Check proper handling of -i supplied to fgrep") func fgrep_icase() async throws {
     let test1 = try tmpfile("test1", "Foo\nBar\nBaz")
+    defer { rm(test1) }
     try await run(output: "Foo\nBaz\n", args: "-Fi", "-e", "foo", "-e", "baz", "-e", "Baz", test1)
     try await run(output: "Foo\nBaz\n", args: "-Fi", "-e", "baz", "-e", "foo", test1)
     try await run(output: "Bar\nBaz\n", args: "-Fi", "-e", "bar", "-e", "baz", test1)
     try await run(output: "Bar\nBaz\n", args: "-Fi", "-e", "BAR", "-e", "bAz", test1)
-    rm(test1)
   }
 
   @Test("Check proper handling of -o supplied to fgrep") func fgrep_oflag() async throws {
@@ -638,9 +636,8 @@ import ShellTesting
     ("1", "a"), ("2", "a|b"), ("3", "a|b|c|f"),
   ]) func mflag(_ n : String, _ p : String) async throws {
     let test1 = try tmpfile("test1", "a\nb\nc\nd\ne\nf\n")
-
+    defer { rm(test1) }
     try await run(output: "\(n)\n", args: "-m", n, "-Ec", p, test1)
-    rm(test1)
   }
 
   @Test("Check proper handling of -m") func mflag2() async throws {
@@ -651,13 +648,12 @@ import ShellTesting
 
   @Test("Check proper handling of -m with trailing context ({PR 253350)") func mflag_trail_ctx() async throws {
     let test1 = try tmpfile("test1", "foo\nfoo\nbar\nfoo\nbar\nfoo\nbar\n")
-
+    defer { rm(test1) }
     // Should pick up the next line after matching the first.
     try await run(output: "foo\nfoo\n", args: "-A1", "-m1", "foo", test1)
 
     // Make sure the trailer is picked up as a non-match!
     try await run(output: "1:foo\n2-foo\n", args: "-A1", "-nm1", "foo", test1)
-    rm(test1)
   }
 
   @Test("Ensures that zgrep functions properly with multiple files") func zgrep_multiple_files() async throws {
@@ -666,9 +662,11 @@ import ShellTesting
     defer { rm(test1, test2) }
     try await run(output: "test1:foo\ntest2:foo\n", args: "-Z", "foo", test1.basename, test2.basename, cd: tmpdir() )
     let test11 = try tmpfile("test1", "bar\n")
+    defer { rm(test11) }
     try await run(output: "test2:foo\n", args: "-Z", "foo", test11.basename, test2.basename, cd: tmpdir() )
 
     let test22 = try tmpfile("test2", "bar\n")
+    defer { rm(test22) }
     try await run(status: 1, args: "-Z", "foo", test11, test22)
   }
 

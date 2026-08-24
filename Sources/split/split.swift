@@ -418,7 +418,7 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
       
       do {
         if !options.clobber {
-          if let _ = try? FileMetadata(for: FilePath(state.fname+fpnt)) {
+          if let _ = try? FilePath(state.fname+fpnt).stat() {
             continue
           }
         }
@@ -446,6 +446,6 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
 }
 
 public func fileSize(at path: FilePath) throws -> UInt {
-  let statBuf = try FileMetadata(for: path)
-  return statBuf.size
+  let statBuf = try path.stat()
+  return UInt(statBuf.size)
 }

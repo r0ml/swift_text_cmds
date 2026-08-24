@@ -55,7 +55,7 @@ import ShellTesting
   }
   
   deinit {
-    rm(flines1, flines2)
+    rm(flines1, flines2, fscript1, fscript2)
   }
 
   /*
@@ -553,9 +553,9 @@ p
     lines3[255] = 10
     lines3[256] = 10
     let lf = try tmpfile("lines3", lines3)
-    try await run(withStdin: lines3, output:res, args: "-n", "l", env: ["LC_ALL":"C"])
-    try await run(output:res, args: "-n", "l", lf, env: ["LC_ALL":"C"])
-    rm(lf)
+    defer { rm(lf) }
+    try await run(withStdin: lines3, output:res, args: "-n", "l", encoding: .latin1)
+    try await run(output:res, args: "-n", "l", lf, encoding: .latin1)
   }
   
   @Test("Print and file routines (7.2)") func test_print_72() async throws {
@@ -566,6 +566,7 @@ p
   @Test("Print and file routines (7.3)") func test_print_73() async throws {
     let res = try fileContents("multi.7.3.out")
     let f = try tmpfile("lines4")
+    defer { rm(f) }
     rm(f)
     try await run(args: "-e", "3,12w "+f.string, flines1) { po in
       #expect(po.code == 0)
@@ -637,8 +638,8 @@ p
   @Test("Print and file routines (7.8)") func test_print_78() async throws {
     let res = try fileContents("multi.7.8.out")
     let flines3 = try tmpfile("lines3", lines1.joined()+"\n")
+    defer { rm(flines3) }
     try await run(output: res, args: "-n", "-e", "$p", flines3, "/dev/null")
-    rm(flines3)
   }
 
   @Test("Substitution commands (8.1-8.10)",
@@ -666,6 +667,7 @@ p
   
   @Test("Substitution command (8.11)") func test_subst_811() async throws {
     let l4 = try tmpfile("lines4")
+    defer { rm(l4) }
     rm(l4)
     try await run(args: "-e", "s/1/X/w "+l4.string, flines1) { po in
       #expect(po.code == 0)

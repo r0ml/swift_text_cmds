@@ -69,6 +69,7 @@ import ShellTesting
     
     // The -n option can't work on stdin, so I need a file input
     let i1 = try tmpfile("foo", i)
+    defer { rm(i1) }
     try await run(args: "-n", "3", i1, "split-", cd: tmpdir() )
 
 //    let po = try await p.run(i)
@@ -192,6 +193,7 @@ dog:
     let i = ((1...m).map { String($0)+"\n"}).joined()
     try await run(withStdin: i, status: 0, args: "-a2", "-l1", cd: tmpdir() )
     let f0 = try tmpfile("xzz")
+    defer { rm(f0) }
     let o1 = try f0.readAsString()
     #expect( (String(m)+"\n") == o1 )
     let az = "abcdefghijklmnopqrstuvwxyz"
@@ -229,6 +231,7 @@ dog:
 
     try await run(withStdin: i, status: 0, args: "-d1000", cd: tmpdir() )
     let f2 = try tmpfile("x04")
+    defer { rm(f2) }
     let o2 = try f2.readAsString()
     #expect( i2 == o2)
     try rm(["x00", "x01", "x02", "x03", "x04"].map { try tmpfile($0) } )

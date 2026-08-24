@@ -146,7 +146,6 @@ let MB_CUR_MAX = 4
   }
   
   func runCommand() async throws(CmdErr) {
-    
     if options.args.isEmpty {
       await process(fileHandle: FileDescriptor.standardInput)
     } else {
@@ -161,29 +160,93 @@ let MB_CUR_MAX = 4
   }
   
   var col = 0
-  
+
   // ================================================
-  
-  func process(fileHandle: FileDescriptor) async {
-    var last : Character = "\n"
-    
-    // Helper to convert a character to its visual representation
-    func visEncode(_ char: UInt8, _ lookahead: UInt8) -> String {
-      // Simplified encoding logic, expand as needed for your use case
-      if Character(UnicodeScalar(char) ).isASCII && char != 10 { // Handle ASCII and not newline
-        return String(UnicodeScalar(char))
-      } else {
-        // Example: encode non-ASCII characters
-        return "\\x" + "%02x".cFormat(char)
+
+  /// One logical input unit: either a genuinely-decoded Unicode scalar, or
+  /// (matching real vis(1)'s mbrtowc-error fallback) a single raw byte that
+  /// could not be decoded as part of a valid UTF-8 sequence. `rawByte` is
+  /// non-nil only in the fallback case, and overrides the natural UTF-8
+  /// encoding of `char` when re-emitting the original byte(s) for escaping.
+  struct VisChar {
+    var char : Character
+    var rawByte : UInt8?
+
+    static func valid(_ scalar : Unicode.Scalar) -> VisChar {
+      VisChar(char: Character(scalar), rawByte: nil)
+    }
+    static func raw(_ b : UInt8) -> VisChar {
+      VisChar(char: Character(UnicodeScalar(b)), rawByte: b)
+    }
+    var utf8Bytes : [UInt8] {
+      if let rawByte { return [rawByte] }
+      return Array(String(char).utf8)
+    }
+  }
+
+  /// Decodes UTF-8 from a byte stream, falling back to single raw bytes
+  /// (like mbrtowc's error handling in real vis(1)) instead of crashing
+  /// when the input contains invalid or truncated multibyte sequences.
+  final class Utf8FallbackDecoder {
+    private var iterator : AsyncByteStream.AsyncIterator
+    private var buffer : [UInt8] = []
+
+    init(_ stream : AsyncByteStream) {
+      self.iterator = stream.makeAsyncIterator()
+    }
+
+    private func fill(_ n : Int) async throws {
+      while buffer.count < n, let b = try await iterator.next() {
+        buffer.append(b)
       }
     }
-    
+
+    func next() async throws -> VisChar? {
+      try await fill(1)
+      guard !buffer.isEmpty else { return nil }
+      let b0 = buffer[0]
+      if b0 < 0x80 {
+        buffer.removeFirst()
+        return .valid(Unicode.Scalar(b0))
+      }
+      let expectedLen : Int
+      let leadMask : UInt8
+      switch b0 {
+        case 0xC2...0xDF: expectedLen = 2; leadMask = 0x1F
+        case 0xE0...0xEF: expectedLen = 3; leadMask = 0x0F
+        case 0xF0...0xF4: expectedLen = 4; leadMask = 0x07
+        default:
+          buffer.removeFirst()
+          return .raw(b0)
+      }
+      try await fill(expectedLen)
+      if buffer.count >= expectedLen,
+         buffer[1..<expectedLen].allSatisfy({ (0x80...0xBF).contains($0) }) {
+        var value = UInt32(b0 & leadMask)
+        for i in 1..<expectedLen {
+          value = (value << 6) | UInt32(buffer[i] & 0x3F)
+        }
+        if let scalar = Unicode.Scalar(value) {
+          buffer.removeFirst(expectedLen)
+          return .valid(scalar)
+        }
+      }
+      // Invalid or truncated sequence: process this one byte as a byte.
+      buffer.removeFirst()
+      return .raw(b0)
+    }
+  }
+
+  func process(fileHandle: FileDescriptor) async {
+    var last : Character = "\n"
+
+    let decoder = Utf8FallbackDecoder(fileHandle.bytes)
     do {
       /* Read one multibyte character, and one readahead */
-      var thischar : Character
-      var readahead : Character = "\0"
+      var thischar : VisChar
+      var readahead : VisChar = .raw(0)
       var first = true
-      for try await c in fileHandle.characters {
+      while let c = try await decoder.next() {
         if first {
           readahead = c
           first = false
@@ -203,18 +266,18 @@ let MB_CUR_MAX = 4
     if (options.fold && last != "\n") {
       print(options.eflags.contains(.MIMESTYLE) ? "=\n" : "\\\n", terminator: "")
     }
-    
-    
+
+
   }
-  
-  func handleChar(_ thischar : Character, _ readahead : Character?) -> Character {
+
+  func handleChar(_ thischar : VisChar, _ readahead : VisChar?) -> Character {
     var buff = ""
     if options.none {
-      buff.append(thischar)
-      if thischar == "\\" {
+      buff.append(thischar.char)
+      if thischar.char == "\\" {
         buff.append("\\")
       }
-    } else if options.markeol && thischar == "\n" {
+    } else if options.markeol && thischar.char == "\n" {
       // handle -l flag
       if !options.eflags.contains(.NOSLASH) {
         buff.append("\\")
@@ -235,9 +298,8 @@ let MB_CUR_MAX = 4
        * create a multibyte string and use strvisx().
        */
       /* Treat EOF as a NUL char. */
-      //      var mbibuff = (String(thischar) + String(readahead ?? "\0") ).data(using: .utf8)
       var cerr : Int32 = 0
-      buff = mystrsenvisx([thischar, readahead ?? "\0"], options.eflags, options.extra ?? "", &cerr)
+      buff = mystrsenvisx([thischar, readahead ?? .raw(0)], options.eflags, options.extra ?? "", &cerr)
     }
     if options.fold {
       col = foldit(buff, col, options.foldwidth, options.eflags)
@@ -288,7 +350,7 @@ let MB_CUR_MAX = 4
    *   The main internal function.
    *  All user-visible functions call this one.
    */
-  func mystrsenvisx(_ mbsrc : [Character], _ flags : visOptions,  _ mbextra : String,  _ cerr_ptr : inout Int32) -> String
+  func mystrsenvisx(_ mbsrc : [VisChar], _ flags : visOptions,  _ mbextra : String,  _ cerr_ptr : inout Int32) -> String
   {
     //    var mbbuf = Data(capacity: MB_CUR_MAX)
     //    wchar_t *dst, *src, *pdst, *psrc, *start, *extra;
@@ -532,12 +594,12 @@ let MB_CUR_MAX = 4
   /*
    * This is do_hvis, for HTTP style (RFC 1808)
    */
-  func do_hvis(_ c : Character, _ flags : visOptions, _ nextc : Character, _ extra : String) -> String
+  func do_hvis(_ c : VisChar, _ flags : visOptions, _ nextc : VisChar, _ extra : String) -> String
   {
-    let cc = c.unicodeScalars.first!.value
+    let cc = c.char.unicodeScalars.first!.value
     if Darwin.iswalnum(Darwin.wint_t(cc)) != 0
         /* safe */
-        || "$-_.+!*'(),".contains(c)
+        || "$-_.+!*'(),".contains(c.char)
     {
       return do_svis(c, flags, nextc, extra);
     }
@@ -554,17 +616,17 @@ let MB_CUR_MAX = 4
    * This is do_mvis, for Quoted-Printable MIME (RFC 2045)
    * NB: No handling of long lines or CRLF.
    */
-  func do_mvis(_ c : Character, _ flags : visOptions, _ nextc : Character,  _ extra : String ) -> String
+  func do_mvis(_ c : VisChar, _ flags : visOptions, _ nextc : VisChar,  _ extra : String ) -> String
   {
-    let cc = c.unicodeScalars.first!.value
+    let cc = c.char.unicodeScalars.first!.value
     var dst = ""
-    if (c != "\n" &&
+    if (c.char != "\n" &&
         /* Space at the end of the line */
-        (((Darwin.iswspace(wint_t(cc)) != 0) && (nextc == "\r" || nextc == "\n")) ||
+        (((Darwin.iswspace(wint_t(cc)) != 0) && (nextc.char == "\r" || nextc.char == "\n")) ||
          /* Out of range */
          ((Darwin.iswspace(wint_t(cc)) == 0) && (cc < 33 || (cc > 60 && cc < 62) || cc > 126)) ||
          /* Specific char to be escaped */
-         "#$@[\\]^`{|}~".contains(c))) {
+         "#$@[\\]^`{|}~".contains(c.char))) {
       dst.append("=")
       let hex = "0123456789ABCDEF"
       dst.append( hex[hex.index(hex.startIndex, offsetBy: Int((cc >> 4 ) & 0xf) ) ] )
@@ -584,27 +646,26 @@ let MB_CUR_MAX = 4
    * extra:     Pointer to the list of extra characters to be
    *        backslash-protected.
    */
-  func do_svis(_ c : Character, _ flags : visOptions, _ nextc : Character, _ extra : String) -> String {
+  func do_svis(_ c : VisChar, _ flags : visOptions, _ nextc : VisChar, _ extra : String) -> String {
     //    int iswextra, i, shft;
     //    uint64_t bmsk, wmsk;
-    
-    let iswextra = extra.contains(c)
-    
-    if (!iswextra && (ISGRAPH(flags, c)
-                      || iswwhite(flags, c)
+
+    let iswextra = extra.contains(c.char)
+
+    if (!iswextra && (ISGRAPH(flags, c.char)
+                      || iswwhite(flags, c.char)
                       || (flags.contains(.SAFE)
-                          && iswsafe(c)))) {
-      return String(c)
+                          && iswsafe(c.char)))) {
+      return String(c.char)
     }
-    
+
     /* See comment in istrsenvisx() output loop, below. */
-    let cx = c.utf8
+    let cx = c.utf8Bytes
     var dst = ""
     for cj in cx {
-      // FIXME: do_mbyte should maybe take the character and uff8 it
-        dst.append(do_mbyte( cj, flags, nextc, iswextra))
+        dst.append(do_mbyte( cj, flags, nextc.char, iswextra))
     }
-    
+
     return dst
   }
   
@@ -679,7 +740,7 @@ let MB_CUR_MAX = 4
         }
       } else {
         dst.append("-")
-        dst.append(Character(UnicodeScalar(c)))
+        dst.append(Character(UnicodeScalar(cc)))
       }
     }
     return dst
@@ -687,6 +748,13 @@ let MB_CUR_MAX = 4
   
   
   func ISGRAPH(_ flags : visOptions, _ c : Character ) -> Bool {
+    // vis(1) is byte-oriented and never performs genuine multibyte decoding,
+    // so any character wider than a single ASCII byte must always be
+    // escaped byte-by-byte rather than treated as printable via the
+    // ambient locale's iswgraph (which would make output depend on LANG).
+    if !flags.contains(.NOLOCALE) && c.unicodeScalars.first!.value > 0x7f {
+      return false
+    }
     return 0 !=
     (flags.contains(.NOLOCALE) && !"01234567".contains(c) ? /* isgraph_l(c, LC_C_LOCALE */ Darwin.isgraph( Int32(c.unicodeScalars.first!.value) ) : iswgraph( Darwin.wint_t(c.unicodeScalars.first!.value) ))
   }

@@ -447,7 +447,7 @@ import Darwin
     let str = STR(arg)
     while try str.next() {
       switch str.state {
-        case .normal, .set:
+        case .normal, .set, .range, .sequence:
           let k = cs
           let y = str.lastch!
           cs = { ( z : UnicodeScalar) in

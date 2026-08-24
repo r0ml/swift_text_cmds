@@ -34,6 +34,7 @@
  */
 
 import CMigration
+import Darwin
 
 @main final class cut : ShellCommand {
 
@@ -113,7 +114,7 @@ usage: cut -b list [-n] [file ...]
       options.fcn = f_cut
     }
     else if (options.cflag) {
-      options.fcn = c_cut // MB_CUR_MAX > 1 ? c_cut : b_cut;
+      options.fcn = Darwin.___mb_cur_max() > 1 ? c_cut : b_cut
     }
     else if (options.bflag) {
 //      options.fcn = nflag /* && MB_CUR_MAX > 1 */ ? b_n_cut : b_cut
@@ -216,7 +217,6 @@ usage: cut -b list [-n] [file ...]
 //    char *pos;
 
 //    ch = 0;
-    
     do {
       for try await linel in fh.bytes.lines(true) {
         let ll = linel.last == "\n" // detect final \n in file

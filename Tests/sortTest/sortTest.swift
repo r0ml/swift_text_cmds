@@ -84,6 +84,7 @@ z b m f
     
     // FIXME: when input passed through pipe, fails
     let inf = try tmpfile("in", i.joined())
+    defer { rm(inf) }
     try await run(output: i.reversed().joined(), args: "-k", "1,1r", "-k", "1", inf)
   }
   
@@ -91,6 +92,8 @@ z b m f
   func long_file() async throws {
     let dat = (1...20000).map {_ in String(Int.random(in: 1...20000)) + "\n" }
     let inf = try tmpfile("in", dat.joined() )
+    defer { rm(inf) }
+    
     let dats = dat.sorted()
     let datu = Array(Set(dat)).sorted()
     try await run(output: dats.reversed().joined(), args: "-r", inf)
@@ -116,6 +119,8 @@ z b m f
   func bflag() async throws {
     let inp = "  b\n a\n"
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output: inp, args: "-b", inf)
     try await run(withStdin: inp, output: inp, args: "-b")
     try await run(args: inf) { po in
@@ -127,6 +132,8 @@ z b m f
   @Test("Tests the -c flag")
   func cflag() async throws {
     let inf = try tmpfile("in", "b\na\n")
+    defer { rm(inf) }
+
     try await run(status: 1, error: /disorder/, args: "-c", inf)
   }
   
@@ -140,6 +147,8 @@ x a n h
 x a n g
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 x a n g
 x a n h
@@ -149,7 +158,6 @@ y c o e
 """
     
     try await run(output: outp, args: "-k2.1", inf)
-    rm(inf)
   }
   
   @Test("Test the -k flag with two fields")
@@ -161,6 +169,8 @@ x a n h
 x a n g
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 x a n g
 x a n h
@@ -170,7 +180,6 @@ y c o e
 """
     
     try await run(output: outp, args: "-k2.1,2.0", inf)
-    rm(inf)
   }
   
   @Test("Test the -k flag with many fields")
@@ -187,6 +196,8 @@ y c o e
 1:2:3:4:5:6:7:8:8
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 1:2:3:4:5:6:7:8:8
 1:2:3:4:5:6:7:7:9
@@ -201,7 +212,6 @@ y c o e
 """
     
     try await run(output: outp, args: "-t:", "-k9", "-k8", "-k7", "-k6", "-k5", "-k4", "-k3", "-k2", "-k1", inf)
-    rm(inf)
   }
   
   @Test("Test the -k flag with out of bounds fields")
@@ -216,8 +226,9 @@ y c o e
 
 """
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output:inp, args: "-k2.2,2.1", "-k2.3,2.4", inf)
-    rm(inf)
   }
   
   @Test("Test the -k flag with apparently nonmonotone field specs")
@@ -229,6 +240,8 @@ x a
 
 """
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output: inp, args: "-k2,1.3", "-k2.5,2.5", inf)
   }
   
@@ -241,6 +254,8 @@ b 2
 b 1
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 b 2
 b 1
@@ -249,7 +264,6 @@ a 1
 
 """
     try await run(output: outp, args: "-r", "-k1,1", "-k2nr", inf)
-    rm(inf)
   }
   
   @Test("Test the -k flag with various alpha fields", arguments: [
@@ -289,6 +303,8 @@ a 1
 24:17:05:07:05:11:05:20    ba
 
 """)
+    defer { rm(inf) }
+
     try await run(args: cols + [inf]) { po in
       #expect(po.code == 0)
       try await self.run(withStdin: po.string, args: "-c", "-t:", "-k\(n)n")
@@ -334,6 +350,8 @@ ac
 c
 
 """)
+    defer { rm(in1, in2) }
+    
     let outp = """
 Z
 a
@@ -348,7 +366,6 @@ ca
 
 """
     try await run(output: outp, args: "-m", in1, in2)
-    rm(in1, in2)
   }
   
   
@@ -362,8 +379,8 @@ d
 
 """
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
     try await run(output: inp, args: "-m", "-u", inf)
-    rm(inf)
   }
   
   @Test("Tests that the -m flag together with -u picks the first among equals")
@@ -379,6 +396,8 @@ d
 5.
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 3B
 3B2
@@ -388,7 +407,6 @@ d
 """
     try await run(output:outp, args: "-mudf", inf)
     try await run(output:outp, args: "-mudf", "-k1", inf)
-    rm(inf)
   }
   
   @Test("Tests the -n flag")
@@ -405,6 +423,8 @@ d
 x
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 -99.1
 -99.0
@@ -418,7 +438,6 @@ x
 
 """
     try await run(output: outp, args: "-n", inf)
-    rm(inf)
   }
   
   @Test("Tests the -n and -r flag combination")
@@ -429,6 +448,8 @@ x
 2
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 123
 2
@@ -436,7 +457,6 @@ x
 
 """
     try await run(output: outp, args: "-rn", inf)
-    rm(inf)
   }
   
   @Test("Tests the -o flag")
@@ -452,6 +472,8 @@ x
 4
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 1
 2
@@ -468,6 +490,7 @@ x
   @Test("Tests the -o flag after the file names")
   func oflag_displaced() async throws {
     let oo = try tmpfile("out", "")
+    defer { rm(oo) }
     rm(oo)
     try await run(args: "/dev/null", "-o", oo)
     let _ = try FileMetadata(for: oo)
@@ -482,6 +505,8 @@ x a n h
 x a n g
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 z b m f
 y c o e
@@ -490,7 +515,6 @@ x a n g
 
 """
     try await run(output: outp, args: "-r", inf)
-    rm(inf)
   }
   
   @Test("Tests the -s flag")
@@ -504,6 +528,8 @@ b 2
 c 1
 
 """)
+    defer { rm(inf) }
+
       let outp = """
 a 2
 a 1
@@ -514,16 +540,15 @@ c 1
 
 """
     try await run(output: outp, args: "-s", "-k1,1", inf)
-    rm(inf)
   }
   
   @Test("Tests the -s flag with multiple files")
   func sflag_many_files() async throws {
       let in1 = try tmpfile("in1", "c 2\na 2\n")
     let in2 = try tmpfile("in2", "c 1\nb 1\na 1\n")
+    defer { rm(in1, in2) }
     let outp = "c 2\nb 1\na 2\n"
     try await run(output: outp, args: "-smru", "-k1,1", in1, in1, in2, in2)
-    rm(in1, in2)
   }
   
   @Test("Tests the -t flag",
@@ -536,16 +561,18 @@ c 1
   func tflag(_ a : [String]) async throws {
     let inp = "a:\na!\n"
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output: inp, args: ["-t", ":"] + a + [inf] )
-    rm(inf)
   }
   
   @Test("Tests the -t flag with a character as the delimiter")
   func tflag_alphabetic() async throws {
     let inp =  "zXa\nyXa\nzXb\n"
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output: inp, args: "-tX", "-k2", "-k1r,1", inf)
-    rm(inf)
   }
   
   @Test("Tests the -t flag with character positions if fields", arguments: [
@@ -556,9 +583,10 @@ c 1
   ])
   func tflag_char_pos(_ a : [String]) async throws {
     let inf = try tmpfile("in", ": ab\n:bac\n")
+    defer { rm(inf) }
+
     let outp = ":bac\n: ab\n"
     try await run(output: outp, args: a + [inf])
-    rm(inf)
   }
   
   @Test("Tests the -t flag with spaces and tabs as the delimiter")
@@ -570,7 +598,8 @@ c 1
 
 """
     let inf = try tmpfile("in", inp)
-    
+    defer { rm(inf) }
+
     try await run(output: inp, args: "-t", " ", "-k2,2", inf)
     try await run(output: inp, args: "-t", " ", "-k2.1,2.0", inf)
     
@@ -598,7 +627,6 @@ c 1
 
 """
     try await run(withStdin: inp, output: outp, args: "-k2b")
-    rm(inf)
   }
   
   
@@ -611,6 +639,8 @@ aaa
 aa
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 a
 aa
@@ -618,7 +648,6 @@ aaa
 
 """
     try await run(output: outp, args: "-u", inf)
-    rm(inf)
   }
   
   @Test("Tests the -u and -r flag combination")
@@ -630,6 +659,8 @@ aaa
 aa
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 aaa
 aa
@@ -637,7 +668,6 @@ a
 
 """
     try await run(output: outp, args: "-ru", inf)
-    rm(inf)
   }
   
   @Test("Tests +- addressing: +1 should become -k2.1" )
@@ -649,6 +679,8 @@ x a n h
 x a n g
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 x a n g
 x a n h
@@ -657,7 +689,6 @@ y c o e
 
 """
     try await run(output: outp, args: "+1", inf)
-    rm(inf)
   }
   
   @Test("Tests +- addressing: +1 -2 should become -k2.1,2.0")
@@ -669,6 +700,8 @@ x a n h
 x a n g
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 x a n h
 x a n g
@@ -677,16 +710,15 @@ y c o e
 
 """
     try await run(output: outp, args: "-s", "+1", "-2", inf)
-    rm(inf)
-
   }
   
   @Test("Tests +- addressing: -- +0 raised a '-k1.1: No such file or directory' error")
   func plus_zero() async throws {
     let inp = "good contents\n"
     let inf = try tmpfile("+0", inp)
+    defer { rm(inf) }
+
     try await run(output: inp, args: "--", "+0")
-    rm(inf)
   }
   
   @Test("Tests +- addressing: apparently nonmonotone field specs")
@@ -698,8 +730,9 @@ x a
 
 """
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output: inp, args: "+1", "-0.3", "+1.4", "-1.5", inf)
-    rm(inf)
   }
   
   @Test("Tests +- addressing: intermediate wrong behavior that raised a '+0: No such file or directory' error"
@@ -710,8 +743,8 @@ x a
     let p = "more contents\n"
    let inf = try tmpfile("+0", inp)
     let f = try tmpfile("in", p)
+    defer { rm(inf, f) }
     try await run(output: inp+p, args: f, inf)
-    rm(inf, f)
   }
   
   @Test("Tests +- addressing: invalid record delimiter"
@@ -726,15 +759,16 @@ x a n g
 
 """.replacing("\n", with: "+")
     let inf = try tmpfile("in", inp)
+    defer { rm(inf) }
+
     try await run(output: "x a n g+z a n h+z b m f+y c o e+", args: "-R", "+", "-k2", inf)
-    rm(inf)
   }
   
   @Test("Tests +- addressing: using -T caused a 'No such file or directory' error")
   func plus_tflag() async throws {
     let tp = try tmpdir("+")
+    defer { rm(tp) }
     try await run(withStdin: Array(repeating: "y\n", count: 200000).joined(), args: "-T", "+" )
-    rm(tp)
   }
     
   @Test("Tests +- addressing: field without end")
@@ -747,6 +781,8 @@ A+b
 a  b
 
 """)
+    defer { rm(inf) }
+
     let outp = """
 a  b
 a b
@@ -756,7 +792,6 @@ a+b
 
 """
     try await run(output: outp, args: "-df", "+0", "+0d", inf)
-    rm(inf)
   }
   
 }

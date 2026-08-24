@@ -123,6 +123,8 @@ a  }
     let b = try tmpfile("b", "test='27foo'")
     let c = try tmpfile("c", "\rn")
 
+    defer { rm(a,b,c) }
+    
     try await run(output: "test=\"foo\"", args: "s/\\x27/\"/g", a)
     
     try await run(output: "'test'='foo'", args: "s/test/\\x27test\\x27/g", a)
@@ -132,15 +134,14 @@ a  }
     
     // single digit \x should work as well
     try await run(output:"xn", args: "s/\\xd/x/", c)
-    rm(a, b, c)
   }
 
   @Test("Test for non POSIX conformant hex handling",
         .disabled("expected failure"))
   func nonconformant_hex_subst() async throws {
     let d = try tmpfile("d", "xx")
+    defer { rm(d) }
     try await run(status: 1, error: /clem/, args: "s/\\xx//", d)
-    rm(d)
   }
   
   @Test("Verify -f -")
@@ -150,13 +151,13 @@ a  }
     let b_to_c = // try tmpfile("b_to_c", "s/b/c/\n")
     "s/b/c/\n"
     let dash = try tmpfile("-", "s/c/d/\n")
+    defer { rm(a, a_to_b, dash) }
     // the `./-` would ordinarily be `dash` -- but the dash means something special in this instance
     try await run(withStdin: b_to_c, output: "d\n", args: "-f", a_to_b, "-f", "-", "-f" , dash, a )
 
     // Verify that nothing is printed if there are no input files provided
     
     try await run(withStdin: "i\\\nx", output: "", args: "-f", "-")
-    rm(a, a_to_b, dash)
   }
   
   @Test("Verify '[' is ordinary character for 'y' command", arguments:[

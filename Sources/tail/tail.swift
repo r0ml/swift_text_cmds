@@ -185,8 +185,8 @@ Usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
        * Determine if input is a pipe.  4.4BSD will set the SOCKET
        * bit in the st_mode field for pipes.  Fix this then.
        */
-      if let fm = try? FileMetadata(for: FileDescriptor.standardInput),
-         fm.filetype == .fifo {
+      if let fm = try? FileDescriptor.standardInput.stat(),
+         fm.type == .fifo {
 
 //      if (Darwin.lseek(FileDescriptor.standardInput.rawValue, 0, Darwin.SEEK_CUR) == -1 && Darwin.errno == Darwin.ESPIPE) {
 //        Darwin.errno = 0;

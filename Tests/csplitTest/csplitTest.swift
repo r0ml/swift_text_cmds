@@ -70,11 +70,13 @@ six
   }
   
   @Test("Basic regular expression split") func bre() async throws {
-    let a = try tmpfile("sample.txt", "apple\nbanana\ncherry\ndate\n")
-    let cd = try self.tmpdir()
+    let cd = try self.tmpdir("ts")
+    let a = try tmpfile("ts/sample.txt", "apple\nbanana\ncherry\ndate\n")
+    defer { rm(a) }
+    defer { rm(cd) }
     try await run(args: a, "/cherry/", cd: cd) { po in
-      let aa = try self.tmpfile("xx00").readAsString()
-      let bb = try self.tmpfile("xx01").readAsString()
+      let aa = try self.tmpfile("ts/xx00").readAsString()
+      let bb = try self.tmpfile("ts/xx01").readAsString()
       #expect(aa == "apple\nbanana\n")
       #expect(bb == "cherry\ndate\n")
     }

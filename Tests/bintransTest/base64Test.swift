@@ -47,53 +47,54 @@ o=
   
   @Test func encode() async throws {
     let t = try tmpfile("inFile", sampinp+"\n")
+    defer { rm(t) }
     try await run(output: sampout+"\n", args: "base64", "-i", t)
-    rm(t)
   }
   
   @Test("encode, break at 10", .serialized, arguments: [
     ["-b10"], ["--break", "10"], ["-w10"], ["--wrap", "10"],
   ]) func encode_b10(_ args : [String]) async throws {
     let t = try tmpfile("inFile", sampinp+"\n")
+    defer { rm(t) }
     try await run(output: sampoutb10+"\n", args: ["base64"] + args+["-i", t])
-    rm(t)
   }
   
   @Test("encode, break at 20", .serialized, arguments: [
     ["-b20"], ["--break", "20"], ["-w20"], ["--wrap", "20"],
   ]) func encode_b20(_ args : [String]) async throws {
     let t = try tmpfile("inFile", sampinp+"\n")
+    defer { rm(t) }
     try await run(output: sampoutb20+"\n", args: ["base64"] + args+["-i", t])
-    rm(t)
   }
   
   @Test("decode, no break", .serialized, arguments: [
     "-D", "-d", "--decode"
   ]) func decode(_ arg: String) async throws {
     let t = try tmpfile("inFile", sampout+"\n")
+    defer { rm(t) }
     try await run(output: sampinp+"\n", args: "base64", arg, "-i", t)
-    rm(t)
   }
   
   @Test("decode, break at 10", .serialized, arguments: [
     "-D", "-d", "--decode"
   ]) func decode_b10(_ arg: String) async throws {
     let t = try tmpfile("inFile", sampoutb10+"\n")
+    defer { rm(t) }
     try await run(output: sampinp+"\n", args: "base64", arg, "-i", t)
-    rm(t)
   }
   
   @Test("decode, break at 20", .serialized, arguments: [
     "-D", "-d", "--decode"
   ]) func decode_b20(_ arg: String) async throws {
     let t = try tmpfile("inFile", sampoutb20+"\n")
+    defer { rm(t) }
     try await run(output: sampinp+"\n", args: "base64", arg, "-i", t)
-    rm(t)
   }
   
   @Test("exit code when incorrect usage", arguments: Array(1...3)) func ex_usage(_ n : Int) async throws {
     
     let t = try tmpfile("inFile", sampinp+"\n")
+    defer { rm(t) }
     switch n {
       case 1:
         try await run(status: 1, error: /requires an argument/, args: "base64", "-b")
@@ -104,7 +105,6 @@ o=
       default:
         break
     }
-    rm(t)
   }
   
   @Test("different ways of specifying input and output", .serialized, arguments:
@@ -167,7 +167,7 @@ o=
     let t = try tmpfile("unreadable", sampinp+"\n")
     defer { rm(t) }
 //    let a = try FileManager.default.attributesOfItem(atPath: t.path)
-    var j = try FileMetadata(for: t).permissions
+    var j = try t.stat().permissions
 //    var j = CMigration.FilePermissions(rawValue: k as! CModeT)
     j.remove([.groupRead, .otherRead, .ownerRead])
     try t.setPermissions(j)
@@ -177,7 +177,7 @@ o=
   @Test("unwriteable output file") func unwritable() async throws {
     let t = try tmpfile("unwriteable", "")
     defer { rm(t) }
-    var j = try FileMetadata(for: t).permissions
+    var j = try t.stat().permissions
     j.remove([.ownerWrite, .groupWrite, .otherWrite] )
     try t.setPermissions(j)
     try await run(status: 1, error: /denied/, args: "base64", "-o", t)

@@ -56,6 +56,7 @@ import ShellTesting
     let input = "你好"
 //    let expected = "\\xE4\\xBD\\xA0\\xE5\\xA5\\xBD"
     let expected = "\\344\\275\\240\\345\\245\\275"
+//    let expected = "\u{e4}\u{bd}\u{a0}\u{e5}\u{a5}\u{bd}"
     try await run(withStdin: input, output: expected, args: "-o")
   }
 

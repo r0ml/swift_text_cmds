@@ -6,6 +6,9 @@ import CMigration
 // link, unlink, and getpid
 import stdlib_h
 
+// for ___mb_cur_max
+import Darwin
+
 extension SedProcess {
 
   /*
@@ -327,13 +330,19 @@ class PeekableAsyncIterator {
     self.fname = f
     let fh = try FileDescriptor(forReading: f)
     self.fh = fh
-    self.iter = fh.bytes.lines(true).makeAsyncIterator()
+    self.iter = fh.bytes.lines(true, encoding: Self.lineEncoding).makeAsyncIterator()
   }
-  
+
   init(_ fh : FileDescriptor, _ f : String) {
     self.fh = fh
-    self.iter = fh.bytes.lines(true).makeAsyncIterator()
+    self.iter = fh.bytes.lines(true, encoding: Self.lineEncoding).makeAsyncIterator()
     self.fname = f
+  }
+
+  // In the C/POSIX locale sed operates byte-for-byte; decoding raw bytes as
+  // UTF-8 would throw on input that isn't valid UTF-8 (e.g. arbitrary binary data).
+  static var lineEncoding : IEncoding {
+    Darwin.___mb_cur_max() > 1 ? .utf8 : .latin1
   }
   
   func next() async throws -> String? {

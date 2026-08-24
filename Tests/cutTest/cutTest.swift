@@ -439,10 +439,10 @@ qwe:rty:uio:p[]:asd:fgh:jkl
     try await run(output: o1, args: "-b", "6,7,8", res
                   // This is required for command-line swift test
                   // but it seems like any values work
-                  , env: ["LANG":"C", "LC_ALL":"C"])
+                  , encoding: .latin1)
     
     let o2 = "bar\nBar\nBAr\nBAR\n"
-    try await run(output: o2, args: "-c", "6,7,8", res, env: ["LANG":"C", "LC_ALL":"C"])
+    try await run(output: o2, args: "-c", "6,7,8", res, encoding: .latin1)
   }
   
   @Test("Checks support for multibyte characters") func utf8() async throws {

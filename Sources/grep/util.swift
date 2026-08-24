@@ -306,7 +306,7 @@ class grepDoer {
   
   /// Opens a file and processes it.  Each file is processed line-by-line
   /// passing the lines to procline().
-  func procfile( _ fnx : String, _ psbp : FileMetadata?) throws(CmdErr) -> Bool {
+  func procfile( _ fnx : String, _ psbp : Stat?) throws(CmdErr) -> Bool {
     var fn : String = fnx
     var f : file?
     if fnx == "-" {
@@ -318,17 +318,17 @@ class grepDoer {
         // sbp = psbp
       }
       else {
-        if let sbp = try? FileMetadata(for: FilePath(fn)) {
+        if let sbp = try? FilePath(fn).stat() {
 //        if stat(fn, &sbp) == 0 {
           // Check if we need to process the file
-          if options.dirbehave == .SKIP && sbp.filetype == .directory {
+          if options.dirbehave == .SKIP && sbp.type == .directory {
             return false
           }
           if options.devbehave == .SKIP &&
-              ( sbp.filetype == .fifo
-               || sbp.filetype == .characterDevice
-               || sbp.filetype == .blockDevice
-               || sbp.filetype == .socket) {
+              ( sbp.type == .fifo
+               || sbp.type == .characterSpecial
+               || sbp.type == .blockSpecial
+               || sbp.type == .socket) {
             return false
           }
         }

@@ -283,6 +283,7 @@ line
 
   @Test("Verify that -F works when a file is created") func follow_create() async throws {
     let inf = try tmpfile("inFile", "")
+    defer { rm(inf) }
     rm(inf)
     let p = try await DarwinProcess.launch(cmd, args: "-F", inf)
     try tmpfile("inFile", "1\n2\n3\n")
@@ -376,8 +377,8 @@ line
     let f1 = "first line\nsecond line\n"
     let inf = try tmpfile("blkbof.in", f1)
     defer { rm(inf) }
-    let buf = try FileMetadata(for: inf)
-    let blksiz = buf.blockSize
+    let buf = try inf.stat()
+    let blksiz = buf.preferredIOBlockSize
     let cursize = buf.size
 
     let sizeleft = Int(blksiz) - Int(cursize) - 1
@@ -400,8 +401,8 @@ line
     
     let inf = try tmpfile("blkbof.in", "")
     defer { rm(inf) }
-    let buf = try FileMetadata(for: inf)
-    let blksiz = buf.blockSize
+    let buf = try inf.stat()
+    let blksiz = buf.preferredIOBlockSize
 //    let cursize = buf.st_size
 
     let linelen = Int(blksiz) * 3 / 2
