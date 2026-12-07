@@ -35,42 +35,6 @@
 
 import CMigration
 
-// Need getmode, setmode and chmod
-
-import stdlib_h
-// import stdio_h
-import Darwin
-
-/*
-import stdlib_h
-import stdio_h
-import errno_h
-import time_h
-import locale_h
-import limits_h
-import stdarg_h
-import stddef_h
-import fenv_h
-import math_h
-import ctype_h
-import float_h
-import wchar_h
-import assert_h
-import iso646_h
-import setjmp_h
-import stdint_h
-import string_h
-import tgmath_h
-import unwind_h
-import wctype_h
-import complex_h
-import stdbool_h
-import inttypes_h
-import stdalign_h
-import stdatomic_h
-import stdnoreturn_h
-import signal_h
-*/
 
 
 struct Decoder {
@@ -368,11 +332,11 @@ extension bintrans {
     
    //  if isEOF { return EOF }
     
-    guard let handle = stdlib_h.setmode(modestr) else {
+    guard let fileMode = FileMode(parsing: modestr) else {
       warnx("\(modestr): unable to parse file mode")
       return 1
     }
-    let mode = stdlib_h.getmode(handle, 0)
+    let mode = FilePermissions(rawValue: fileMode.rawValue)
 
     // POSIX says "/dev/stdout" is a 'magic cookie' not a special file.
     if fn == "/dev/stdout" {
@@ -425,7 +389,7 @@ extension bintrans {
         var st = try FilePath(d.outFile).stat()
 //      if (Darwin.lstat(d.outFile, &st) == 0) {
         if d.options.iflag && st.type != .fifo {
-          warnc(errno_h.EEXIST, "\(d.inFile): \(d.outFile)")
+          warnc(Errno.fileExists.rawValue, "\(d.inFile): \(d.outFile)")
           return 0
         }
         switch st.type {
@@ -447,13 +411,8 @@ extension bintrans {
               break
             }
 
-            if (unlink(d.outFile) == 0 || errno == errno_h.ENOENT) {
-              break
-            }
-            warn("\(d.inFile): unlink \(d.outFile)")
-            return 1
           case .directory:
-            warnc(errno_h.EISDIR, "\(d.inFile): \(d.outFile)")
+            warnc(Errno.isDirectory.rawValue, "\(d.inFile): \(d.outFile)")
             return 1
             
           case .fifo:
@@ -466,11 +425,11 @@ extension bintrans {
               flags.subtract(.exclusiveCreate)
               break;
             }
-            warnc(errno_h.EEXIST, "\(d.inFile): \(d.outFile)")
+            warnc(Errno.fileExists.rawValue, "\(d.inFile): \(d.outFile)")
             return 1
         }
       } catch let e {
-        if e.rawValue != ENOENT {
+        if e != .noSuchFileOrDirectory {
           warn("\(d.inFile): \(d.outFile)")
           return 1
         }
@@ -482,13 +441,10 @@ extension bintrans {
         return 1
       }
       
-//      do {
-      let ee = Darwin.chmod(d.outFile, mode)
-      if 0 != ee {
-        //      if (0 != fchmod(d.outHandle.fileDescriptor, mode) && EPERM != errno) {
-//      } catch(let e) {
-        warn("\(Errno(rawValue: ee))\(d.inFile): \(d.outFile)")
-        // FIXME: handle the error
+      do {
+        try FilePath(d.outFile).setPermissions(mode, followTargetSymlink: true)
+      } catch {
+        warn("\(d.inFile): \(d.outFile)")
         try? d.outHandle.close()
         return 1
       }

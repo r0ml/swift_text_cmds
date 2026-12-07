@@ -35,8 +35,10 @@ let package = Package(
   // Mutex is only available in v15 or newer
   platforms: [.macOS(.v15), .macCatalyst(.v18), .iOS(.v18) ],
   dependencies: [
-    .package(name: "libxo", path: "../libxo"),
-//    .package(name: "ShellTesting", path: "../ShellTesting"),
+//    .package(name: "libxo", path: "../libxo"),
+    .package(url: "https://github.com/r0ml/libxo", branch: "main"),
+
+    //    .package(name: "ShellTesting", path: "../ShellTesting"),
     .package(url: "https://github.com/r0ml/ShellTesting.git" , branch: "main"),
 // .package(name: "CMigration", path: "../CMigration"),
     .package(url: "https://github.com/apple/swift-atomics.git", from: "1.2.0"),
