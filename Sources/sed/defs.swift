@@ -151,7 +151,6 @@ struct SPACE {
   var space: String
   var deleted = false          // if deleted
   var append_newline = false    // if originally ended with newline
-//    var back: UnsafeMutablePointer<CChar>? = nil   // backing memory
 //    var blen: Int = 0                              // backing memory length
   
   init(_ space : String) {

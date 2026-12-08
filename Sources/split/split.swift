@@ -44,7 +44,7 @@ import Darwin
   let MAXBSIZE = 8192 // Define an appropriate buffer size
 
   var usage : String = """
-Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
+usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
        split [-cd] -b byte_count[K|k|M|m|G|g] [-a suffix_length] [file [prefix]]
        split [-cd] -n chunk_count [-a suffix_length] [file [prefix]]
        split [-cd] -p pattern [-a suffix_length] [file [prefix]]
@@ -59,16 +59,121 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
     var ifd: FileDescriptor = FileDescriptor.standardInput
     var fname: String = ""      // File name prefix
     var sufflen: Int = 2        // File name suffix length
-    // for non-Apple, it is true
-    var autosfx: Bool = false   // Whether to auto-extend the suffix length
     var pflag: Bool = false
     var dflag: Bool = false
     var rgx : Darwin.regex_t = Darwin.regex_t()
-//    var regexPattern: NSRegularExpression?
     var args : [String] = CommandLine.arguments
   }
 
   var options: CommandOptions!
+
+  // The exit statuses of sysexits.h
+  let EX_USAGE = 64
+  let EX_DATAERR = 65
+  let EX_NOINPUT = 66
+
+  /// How a number given as an option argument was found wanting
+  enum NumberError : Error {
+    case invalid, tooLarge
+  }
+
+  func isSpace(_ c : UInt8) -> Bool {
+    c == 0x20 || (c >= 0x09 && c <= 0x0d)
+  }
+
+  /// A decimal integer as strtoll reads it: leading white space and a sign are allowed, and nothing may follow.
+  func parseInteger(_ s : String) throws(NumberError) -> Int {
+    var digits = Array(s.utf8)[...]
+    while let c = digits.first, isSpace(c) { digits = digits.dropFirst() }
+    var negative = false
+    if let c = digits.first, c == UInt8(ascii: "+") || c == UInt8(ascii: "-") {
+      negative = c == UInt8(ascii: "-")
+      digits = digits.dropFirst()
+    }
+    if digits.isEmpty { throw .invalid }
+    var value = 0
+    for c in digits {
+      guard c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9") else { throw .invalid }
+      let (m, o1) = value.multipliedReportingOverflow(by: 10)
+      let (a, o2) = m.subtractingReportingOverflow(Int(c - UInt8(ascii: "0")))
+      if o1 || o2 { value = 0; throw .tooLarge }   // (accumulated negatively so that Int.min is reachable)
+      value = a
+    }
+    if negative { return value }
+    if value == Int.min { throw .tooLarge }
+    return -value
+  }
+
+  /// A byte count as expand_number reads it: a number in C syntax (so, decimal, octal or hexadecimal), optionally
+  /// followed by a size suffix; characters after a suffix are ignored.
+  func expandNumber(_ s : String) -> Int? {
+    var chars = Array(s.utf8)[...]
+    while let c = chars.first, isSpace(c) { chars = chars.dropFirst() }
+    var negative = false
+    if let c = chars.first, c == UInt8(ascii: "+") || c == UInt8(ascii: "-") {
+      negative = c == UInt8(ascii: "-")
+      chars = chars.dropFirst()
+    }
+    func digit(_ c : UInt8) -> UInt64? {
+      switch c {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return UInt64(c - UInt8(ascii: "0"))
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return UInt64(c - UInt8(ascii: "a")) + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return UInt64(c - UInt8(ascii: "A")) + 10
+        default: return nil
+      }
+    }
+    var base : UInt64 = 10
+    if chars.first == UInt8(ascii: "0") {
+      if chars.count > 2, chars[chars.startIndex + 1] | 0x20 == UInt8(ascii: "x"), digit(chars[chars.startIndex + 2]) != nil {
+        base = 16
+        chars = chars.dropFirst(2)
+      } else {
+        base = 8
+      }
+    }
+    var value : UInt64 = 0
+    var any = false
+    while let c = chars.first, let d = digit(c), d < base {
+      let (m, o1) = value.multipliedReportingOverflow(by: base)
+      let (a, o2) = m.addingReportingOverflow(d)
+      if o1 || o2 { return nil }
+      value = a
+      any = true
+      chars = chars.dropFirst()
+    }
+    if !any { return nil }
+    if let c = chars.first {
+      let shift : UInt64
+      switch c | 0x20 {
+        case UInt8(ascii: "b"): shift = 0
+        case UInt8(ascii: "k"): shift = 10
+        case UInt8(ascii: "m"): shift = 20
+        case UInt8(ascii: "g"): shift = 30
+        case UInt8(ascii: "t"): shift = 40
+        case UInt8(ascii: "p"): shift = 50
+        case UInt8(ascii: "e"): shift = 60
+        default: return nil
+      }
+      if value > (UInt64.max >> shift) { return nil }
+      value <<= shift
+    }
+    if negative { value = 0 &- value }
+    return Int(bitPattern: UInt(value))
+  }
+
+  /// A number given as an option argument, which must be positive (or, for the suffix length, not negative)
+  func positiveOption(_ v : String, _ what : String, allowZero : Bool = false) throws(CmdErr) -> Int {
+    do {
+      let n = try parseInteger(v)
+      if n < 0 || (n == 0 && !allowZero) { errx(EX_USAGE, "\(v): \(what) is too small") }
+      return n
+    } catch {
+      switch error {
+        case .tooLarge: errx(EX_USAGE, "\(v): \(what) is too large")
+        case .invalid: errx(EX_USAGE, "\(v): \(what) is invalid")
+      }
+    }
+  }
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
@@ -77,191 +182,172 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
 
     // FIXME: need to put the locale back in
 //    let locale = Locale.current.identifier
-    
 
-    while let (k, v) = try go.getopt() {
+    while true {
+      let option : (Character, String)?
+      do {
+        option = try go.getopt()
+      } catch {
+        throw CmdErr(EX_USAGE, error.message)
+      }
+      guard let (k, v) = option else { break }
       switch k {
         case "0"..."9":
           // Undocumented Kludge: split was originally designed to take a number after a dash
-          if options.numlines != 0 { throw CmdErr(64) }
-          if let lc = Int(String(k)+v) {
-            options.numlines = lc
-          } else {
-            throw CmdErr(64, "\(k)\(v): line count is invalid")
-          }
+          if options.numlines != 0 { throw CmdErr(EX_USAGE) }
+          options.numlines = try positiveOption(String(k)+v, "line count")
         case "a": // suffix length
-          if let s = Int(v) {
-            options.sufflen = s
-          } else {
-            throw CmdErr(1, "\(v): suffix length is invalid number")
-          }
-          if options.sufflen == 0 {
-            options.sufflen = 2
-            options.autosfx = true
-          } else {
-            options.autosfx = false
-          }
+          options.sufflen = try positiveOption(v, "suffix length", allowZero: true)
+          if options.sufflen == 0 { options.sufflen = 2 }
         case "b": // byte count
-          if let bc = Int(v) {
-            options.bytecnt = bc
-          } else {
-            throw CmdErr(64, "\(v): byte count is invalid")
+          guard let bc = expandNumber(v) else {
+            errx(EX_USAGE, "\(v): byte count is invalid")
           }
+          options.bytecnt = bc
         case "c": // continue, don't overwrite output files
           options.clobber = false
         case "d": // decimal suffix
           options.dflag = true
         case "l": // line count
           if options.numlines != 0 {
-            throw CmdErr(64)
+            throw CmdErr(EX_USAGE)
           }
-          if let n = Int(v) {
-            options.numlines = n
-          } else {
-            throw CmdErr(64, "\(v): line count is invalid")
-          }
+          options.numlines = try positiveOption(v, "line count")
         case "n": // chunks
-          if let c = Int(v) {
-            options.chunks = c
-          } else {
-            throw CmdErr(64, "\(v): chunk count is invalid")
-          }
+          options.chunks = try positiveOption(v, "number of chunks")
         case "p": // pattern matching
           let error = regcomp(&options.rgx, v, REG_EXTENDED | REG_NOSUB)
           if error != 0 {
             let s = regerror(error, options.rgx)
-            throw CmdErr(64, "\(v): regex is invalid: \(s)")
+            errx(EX_USAGE, "\(v): regex is invalid: \(s)")
           }
           options.pflag = true
-            
-/*          if let pattern = args.first {
-            do {
-              regexPattern = try NSRegularExpression(pattern: pattern, options: [])
-              pflag = true
-            } catch {
-              print("Invalid regex pattern: \(pattern)")
-              exit(EXIT_FAILURE)
-            }
- */
-        default: throw CmdErr(64)
+        default: throw CmdErr(EX_USAGE)
       }
     }
-    
+
     var args = go.remaining
-    
+
     if args.count > 0 { // input file
       if args[0] == "-" {
         options.ifd = FileDescriptor.standardInput
       } else {
         do {
-//          let u = URL(filePath: args[0])
           options.iurl = args[0]
           options.ifd = try FileDescriptor(forReading: args[0])
         } catch {
-          throw CmdErr(1, "\(args[0]): \(error)")
+          errx(EX_NOINPUT, "\(args[0]): \(error)")
         }
       }
       args.removeFirst()
     }
-    
+
     if args.count > 0 {
       options.fname = args[0]
       args.removeFirst()
     }
-    
+
     if args.count > 0 {
-      throw CmdErr(1)
+      throw CmdErr(EX_USAGE)
     }
-    
+
     if options.pflag && (options.numlines != 0 || options.bytecnt != 0 || options.chunks != 0) {
-      throw CmdErr(1)
+      throw CmdErr(EX_USAGE)
     }
-    
+
     if options.numlines == 0 { options.numlines = DEFLINE }
     else if options.bytecnt != 0 || options.chunks != 0 {
-      throw CmdErr(1)
+      throw CmdErr(EX_USAGE)
     }
-    
+
     if options.bytecnt != 0 && options.chunks != 0 {
-      throw CmdErr(1)
+      throw CmdErr(EX_USAGE)
     }
-    
+
     return options
   }
-  
+
   func runCommand() async throws(CmdErr) {
-    if options.bytecnt != 0 {
-      try split1()
-    } else if options.chunks != 0 {
+    if options.chunks != 0 {
       try split3()
+    } else if options.bytecnt != 0 {
+      try split1()
     } else {
-      try await split2()
+      try split2()
     }
   }
-  
+
+  /// The whole of the input, when it had to be read to learn its size (-n on a pipe)
+  var slurped : [UInt8]? = nil
+  var slurpedPosition = 0
+
+  /// The next piece of the input: empty at the end
+  func readInput() throws(CmdErr) -> ArraySlice<UInt8> {
+    if let slurped {
+      let end = min(slurped.count, slurpedPosition + MAXBSIZE)
+      defer { slurpedPosition = end }
+      return slurped[slurpedPosition..<end]
+    }
+    do {
+      return try ArraySlice(options.ifd.readUpToCount(MAXBSIZE))
+    } catch {
+      throw CmdErr(1, "read: \(error)")
+    }
+  }
+
+  func writeOutput(_ state : splitState, _ bytes : ArraySlice<UInt8>) throws(CmdErr) {
+    // (a negative count comes from a size that does not fit: nothing can be written)
+    if options.bytecnt < 0 { throw CmdErr(74, "write: Invalid argument") }
+    do {
+      try state.ofd?.write(Array(bytes))
+    } catch {
+      throw CmdErr(74, "write: \(error)")
+    }
+  }
+
   /// Split the input by bytes
   func split1() throws(CmdErr) {
-    
+
     var bcnt = 0
     var nfiles = 0
-    var buffer : ArraySlice<UInt8>
     var state = splitState(options)
-    
-//    let k = AsyncBlockSequence(fileHandle: options.ifd, chunkSize: options.bytecnt)
 
     while true {
-      do {
-        buffer = try ArraySlice(options.ifd.readUpToCount(MAXBSIZE))
-      } catch {
-        throw CmdErr(1, "read: \(error)")
-      }
+      var buffer = try readInput()
       guard buffer.count > 0 else { break }
       var len = buffer.count
       if state.ofd == nil {
-            if options.chunks == 0 || nfiles < options.chunks {
-              try newfile(&state)
-              nfiles += 1
-            }
-          }
-      
-      if bcnt + len > options.bytecnt {
-        
-        let dist = options.bytecnt - bcnt
-        
-        do {
-          try state.ofd?.write(Array(buffer.prefix(dist)))
-        } catch {
-          throw CmdErr(1, "write: \(error)")
+        if options.chunks == 0 || nfiles < options.chunks {
+          try newfile(&state)
+          nfiles += 1
         }
-        
+      }
+
+      if options.bytecnt < 0 || bcnt + len > options.bytecnt {
+        if options.bytecnt < 0 { try writeOutput(state, buffer) }
+        let dist = options.bytecnt - bcnt
+
+        try writeOutput(state, buffer.prefix(dist))
+
         buffer = buffer.dropFirst(dist)
         len -= dist
-        
+
         while len >= options.bytecnt {
           if options.chunks == 0 || nfiles < options.chunks {
             try newfile(&state)
             nfiles += 1
           }
-          do {
-            try state.ofd?.write(Array(buffer.prefix(options.bytecnt)))
-          } catch {
-            throw CmdErr(1, "write: \(error)")
-          }
+          try writeOutput(state, buffer.prefix(options.bytecnt))
           buffer = buffer.dropFirst(options.bytecnt)
           len -= options.bytecnt
         }
-          
+
         if len != 0 {
           if options.chunks == 0 || nfiles < options.chunks {
             try newfile(&state)
             nfiles += 1
           }
-          
-          do {
-            try state.ofd?.write(Array(buffer))
-          } catch {
-            throw CmdErr(1, "write: \(error)")
-          }
+          try writeOutput(state, buffer)
         } else {
           try? state.ofd?.close()
           state.ofd = nil
@@ -269,79 +355,90 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
         bcnt = len
       } else {
         bcnt += len
-        do {
-          try state.ofd?.write(Array(buffer))
-        } catch {
-          throw CmdErr(1, "write: \(error)")
-        }
-      }
+        try writeOutput(state, buffer)
       }
     }
-  
-  /// Split the input by lines
-  func split2() async throws(CmdErr) {
+  }
+
+  /// Split the input by lines (or at the lines that match a pattern)
+  func split2() throws(CmdErr) {
     var state = splitState(options)
     var lcnt: Int = 0
     var rgx = options.rgx
-    
-    do {
-      for try await line in options.ifd.bytes.lines {
-        if options.pflag {
-          var pmatch = Darwin.regmatch_t()
-          pmatch.rm_so = 0
-          pmatch.rm_eo = Darwin.regoff_t(line.count)
+    var line : [UInt8] = []
 
-          if (Darwin.regexec(&rgx, line, 0, &pmatch, REG_STARTEND) == 0) {
-            try newfile(&state)
+    /// Handle a line: `terminated` is whether it ends with a newline (which `line` then includes)
+    func handle() throws(CmdErr) {
+      if options.pflag {
+        // as the system split does, leave off the last byte of the line when matching (that is, the newline)
+        let subject = line.dropLast()
+        var pmatch = Darwin.regmatch_t()
+        pmatch.rm_so = 0
+        pmatch.rm_eo = Darwin.regoff_t(subject.count)
+        let matched = subject.withUnsafeBufferPointer { b -> Bool in
+          var z = Array(b) + [0]
+          return z.withUnsafeMutableBufferPointer { zp in
+            zp.baseAddress!.withMemoryRebound(to: CChar.self, capacity: zp.count) { cp in
+              Darwin.regexec(&rgx, cp, 0, &pmatch, REG_STARTEND) == 0
+            }
           }
-          //        if let regex = regexPattern, regex.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count)) != nil {
-          //          newfile()
-          //        }
-          
-        } else {
-           if lcnt == options.numlines {
-            try newfile(&state)
-            lcnt = 1
-           } else {
-             lcnt += 1
-           }
         }
-        if state.ofd == nil {
+        if matched { try newfile(&state) }
+      } else {
+        if lcnt == options.numlines {
           try newfile(&state)
+          lcnt = 1
+        } else {
+          lcnt += 1
         }
-
-        print(line, to: &state.ofd!)
-
-//        state.ofd?.write(line)
-        
       }
-    } catch let e as CmdErr {
-      throw e
-    } catch {
-      throw CmdErr(1, "read: \(error)")
+      if state.ofd == nil {
+        try newfile(&state)
+      }
+      try writeOutput(state, line[...])
+      line.removeAll(keepingCapacity: true)
     }
+
+    while true {
+      let buffer = try readInput()
+      if buffer.isEmpty { break }
+      for byte in buffer {
+        line.append(byte)
+        if byte == UInt8(ascii: "\n") { try handle() }
+      }
+    }
+    if !line.isEmpty { try handle() }
   }
-  
+
   /// Split the input into specified number of chunks
   func split3() throws(CmdErr) {
     var fs : UInt = 0
-    do {
-      fs = try fileSize(at: FilePath(options.iurl!))
-    } catch {
-      if let iurl = options.iurl {
-        throw CmdErr(1, "Stat error: \(iurl)")
-      } else {
-        throw CmdErr(1, "Stat error: stdin")
+    if options.iurl != nil {
+      do {
+        fs = try fileSize(at: FilePath(options.iurl!))
+      } catch {
+        throw CmdErr(1, "Stat error: \(options.iurl!)")
       }
+    } else {
+      // the size of a pipe is not known until it has been read
+      var all : [UInt8] = []
+      while true {
+        let piece = try readInput()
+        if piece.isEmpty { break }
+        all.append(contentsOf: piece)
+      }
+      slurped = all
+      slurpedPosition = 0
+      fs = UInt(all.count)
     }
     if options.chunks > fs {
       throw CmdErr(1, "can't split into more than \(fs) files")
     }
-    
+
     options.bytecnt = Int(fs) / options.chunks
     try split1()
   }
-  
+
 
   struct splitState {
     var fnum = 0
@@ -382,35 +479,16 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
       
       let pattlen = patt.count
       
-      /*
-       * If '-a' is not specified, then we automatically expand the
-       * suffix length to accomodate splitting all input.  We do this
-       * by moving the suffix pointer (fpnt) forward and incrementing
-       * sufflen by one, thereby yielding an additional two characters
-       * and allowing all output files to sort such that 'cat *' yields
-       * the input in order.  I.e., the order is '... xyy xyz xzaaa
-       * xzaab ... xzyzy, xzyzz, xzzaaaa, xzzaaab' and so on.
-       */
-      
-      if !options.dflag && options.autosfx {
-        let z = state.sufflen-1 * Array(repeating: pattlen-1, count: state.sufflen).reduce(1, *)
-        if state.fnum >= z {
-          state.fname += "z"
-          state.sufflen += 1
-          state.fnum = 0
-        }
-      }
-      
       for i in 0..<state.sufflen {
         if Int.max / pattlen < maxfiles {
-          throw CmdErr(1, "suffix is too long (max \(i))")
+          throw CmdErr(EX_USAGE, "suffix is too long (max \(i))")
         } else {
           maxfiles *= pattlen
         }
       }
       
       if state.fnum >= maxfiles {
-        throw CmdErr(1, "too many files")
+        throw CmdErr(EX_DATAERR, "too many files")
       }
       
       let fpnt = makeSuffix(state.fnum, state.sufflen, options.dflag)
@@ -422,10 +500,10 @@ Usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
             continue
           }
         }
-        state.ofd = try FileDescriptor.open(state.fname + fpnt, .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWrite])
+        state.ofd = try FileDescriptor.open(state.fname + fpnt, .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])   // (less the umask)
           break
       } catch {
-        throw CmdErr(1, "writing to \(state.fname): \(error)")
+        throw CmdErr(74, "\(state.fname + fpnt): \(error)")
       }
     }
   }

@@ -36,168 +36,11 @@
 
 import CMigration
 
-let BUFSIZ: Int = 8192
-let LINE_MAX: Int = 1024 // Adjust as needed
+let LINE_MAX: Int = 2048
 
 @main final class rs : ShellCommand {
 
   var usage : String = "usage: rs [-[csCS][x][kKgGw][N]tTeEnyjhHmz] [rows [cols]]"
-
-  struct CommandOptions {
-    var colwidths: [Int16] = []
-    var cord: [Int16] = []
-    var icbd: [Int16] = []
-    var ocbd: [Int16] = []
-    var nelem: Int = 0
-    var elem: [String] = []
-    var irows: Int = 0
-    var icols: Int = 0
-    var orows: Int = 0
-    var ocols: Int = 0
-    var maxlen: Int = 0
-    var skip: Int = 0
-    var propgutter: Int = 0
-    var osep: Character = " "
-    var blank: String = ""
-    var owidth: Int = 80
-    var gutter: Int = 2
-
-    var flags : RSFlag = []
-    var isep : Character = " "
-    var args : [String] = CommandLine.arguments
-  }
-
-  var options : CommandOptions!
-
-  func parseOptions() throws(CmdErr) -> CommandOptions {
-    var options = CommandOptions()
-    let supportedFlags = "Ttc::s::C::S::w:K::k::mg::G::eEjnyHhzpo:b:B:"
-    let go = BSDGetopt(supportedFlags)
-
-    if CommandLine.arguments.count == 1 {
-      options.flags.insert([.NOARGS,.TRANSPOSE])
-    }
-
-    while let (k, v) = try go.getopt() {
-      switch k {
-        case "T":
-          options.flags.insert(.MTRANSPOSE)
-          fallthrough
-        case "t":
-          options.flags.insert(.TRANSPOSE)
-        case "c":
-          options.flags.insert(.ONEISEPONLY)
-          fallthrough
-        case "s":
-          options.isep = v.isEmpty ? "\t" : v.first!
-        case "C":
-          options.flags.insert(.ONEOSEPONLY)
-          fallthrough
-        case "S":
-          options.osep = v.isEmpty ? "\t" : v.first!
-        case "w":
-          if let o = Int(v) {
-            if o <= 0 {
-              throw CmdErr(1, "width must be a positive integer")
-            }
-            options.owidth = o
-          } else {
-            throw CmdErr(1, "invalid integer: \(v)")
-          }
-        case "K":
-          options.flags.insert(.SKIPPRINT)
-          fallthrough
-        case "k":
-          if v.isEmpty {
-            options.skip = 1
-          } else if let k = Int(v) {
-            options.skip = k == 0 ? 1 : k
-          } else {
-            throw CmdErr(1, "invalid integer: \(v)")
-          }
-        case "m":
-          options.flags.insert(.NOTRIMENDCOL)
-        case "g":
-          if v.isEmpty {
-            options.gutter = 2
-          } else if let k = Int(v) {
-            options.gutter = k
-          }
-        case "G":
-          if v.isEmpty {
-            options.propgutter = 0
-          } else if let k = Int(v) {
-            options.propgutter = k
-          }
-        case "e":
-          options.flags.insert(.ONEPERLINE)
-        case "E":
-          options.flags.insert(.ONEPERCHAR)
-        case "j":
-          options.flags.insert(.RIGHTADJUST)
-        case "n":
-          options.flags.insert(.NULLPAD)
-        case "y":
-          options.flags.insert(.RECYCLE)
-        case "H":
-          options.flags.insert(.DETAILSHAPE)
-          fallthrough
-        case "h":
-          options.flags.insert(.SHAPEONLY)
-        case "z":
-          options.flags.insert(.SQUEEZE)
-        case "o":
-          try getlist(&options.cord, v)
-          // Adjust p based on returned newP if necessary
-        case "b":
-          options.flags.insert(.ICOLBOUNDS)
-          try getlist(&options.icbd, v)
-        case "B":
-          options.flags.insert(.OCOLBOUNDS)
-          try getlist(&options.ocbd, v)
-        default: throw CmdErr(1)
-      }
-    }
-    options.args = go.remaining
-
-    switch options.args.count {
-      case 2:
-        if let cols = Int(options.args[1]), cols >= 0 {
-          options.ocols = cols
-        } else {
-          options.ocols = 0
-        }
-        fallthrough
-      case 1:
-        if let rows = Int(options.args.first!), rows >= 0 {
-          options.orows = rows
-        } else {
-          options.orows = 0
-        }
-      case 0:
-        break
-      default:
-        throw CmdErr(1, "too many arguments")
-    }
-    return options
-  }
-
-  func runCommand() async throws(CmdErr) {
-    do {
-      try await getfile()
-    } catch {
-      throw CmdErr(1, "reading input: \(error)")
-    }
-
-    if options.flags.contains(.SHAPEONLY) {
-      print("\(options.irows) \(options.icols)")
-    } else {
-      prepfile()
-      putfile()
-    }
-  }
-
-  // MARK: - Constants
 
   struct RSFlag : OptionSet {
     let rawValue : Int
@@ -221,276 +64,407 @@ let LINE_MAX: Int = 1024 // Adjust as needed
     static let NOARGS = RSFlag(rawValue: 0o0200000)
   }
 
-
-  // FIXME: does the options modification need to be fixed?
-  func getfile() async throws {
-    // FIXME: add a test case to check this.
-    let multisep = !options.flags.contains(.ONEISEPONLY)
-    let nullpad = options.flags.contains(.NULLPAD)
-
-
-    var flines = FileDescriptor.standardInput.bytes.lines.makeAsyncIterator()
-    var curline : String = ""
-
-    for _ in 0..<options.skip {
-      if let curline = try await get_line(false, &flines, curline) {
-        //   try await flines.next() {
-        if options.flags.contains(.SKIPPRINT) {
-          print(curline)
-        }
-      } else {
-        return
-      }
-    }
-
-    // For my money, this construction is bad logic -- but an empty file -- rather
-    // than produce an empty file, runs the below loop one time with a "first line" of
-    // "".  The logic would be cleaner if it just produced an empty file for an in input
-    // of empty file -- but that's not how the original worked -- and so doing it what
-    // appears to be the right way will fail some tests.
-
-    let firstline = try await get_line(false, &flines, "") // flines.next()
-    curline = firstline ?? ""
-
-    if options.flags.contains(.NOARGS) && curline.count < options.owidth {
-      options.flags.insert(.ONEPERLINE)
-    }
-
-    if options.flags.contains(.ONEPERLINE) {
-      options.icols = 1
-    } else {
-      let m = curline.split(separator: options.isep, omittingEmptySubsequences: multisep )          // Count columns on first line
-      options.icols = m.count
-    }
-
-    // I need to go through this code once if firstline is nil -- but not try
-    // to get the next line.
-    repeat {
-      if options.flags.contains(.ONEPERLINE) {
-        options.elem.append(curline)
-        if curline.count > options.maxlen {
-          options.maxlen = curline.count
-        }
-        options.irows += 1
-        continue
-      }
-
-      if !curline.isEmpty {
-        let components = curline.split(separator: options.isep, omittingEmptySubsequences: multisep).map { String($0) }
-        for component in components {
-          if component == String(options.isep) {
-            options.elem.append(options.blank)
-          } else {
-            options.elem.append(component)
-            if component.count > options.maxlen {
-              options.maxlen = component.count
-            }
-          }
-        }
-      }
-
-      options.irows += 1
-
-      if nullpad {
-        while options.elem.count < options.irows * options.icols {
-          options.elem.append(options.blank)
-        }
-      }
-    } while try await gnl(firstline != nil, &flines, &curline)
-
-    options.nelem = options.elem.count
+  struct CommandOptions {
+    var flags : RSFlag = []
+    var cord : [Int] = []        // column order (-o)
+    var icbd : [Int] = []        // input column bounds (-b)
+    var ocbd : [Int] = []        // output column bounds (-B)
+    var orows = 0
+    var ocols = 0
+    var skip = 0
+    var propgutter = 0
+    var isep : Character = " "
+    var osep : Character = " "
+    var owidth = 80
+    var gutter = 2
+    var args : [String] = CommandLine.arguments
   }
 
-  // This function is needed to finesse the parsing of the while expression to match
-  // the behavior of the original C code.  Curline needs to be assigned and tested -- which
-  // cannot be done in the expression.  Also, if the first line was nil, the result must
-  // be false
-  func gnl(_ fln : Bool, _ flines : inout AsyncLineReader.AsyncIterator, _ curline : inout String) async throws -> Bool {
-    if let cl = try await get_line(!fln, &flines, curline) { // flines.next() {
-      curline = cl
+  var options : CommandOptions!
+
+  // What is read from the input
+  var elem : [[Character]] = []     // the entries
+  var irows = 0
+  var icols = 0
+  var maxlen = 0
+  var colwidths : [Int] = []
+
+  // The input, read a line at a time
+  var input : [UInt8] = []
+  var inputPosition = 0
+  var curline : [Character] = []
+  var curlen = 0
+  var putlength = false
+
+  // MARK: - Arguments
+
+  /// The number at the start of an option's argument; 0 if there is none.  (The C code reads the digits
+  /// that follow the option letter in the same word.)
+  func number(_ v : String) -> Int {
+    var digits = Substring(v)
+    var negative = false
+    if let first = digits.first, first == "-" || first == "+" {
+      negative = first == "-"
+      digits = digits.dropFirst()
+    }
+    let value = Int(digits.prefix(while: { $0.isASCII && $0.isNumber })) ?? 0
+    return negative ? -value : value
+  }
+
+  /// A comma-separated list of numbers (the argument of -o, -b and -B).
+  func list(_ v : String) throws(CmdErr) -> [Int] {
+    if v.isEmpty { return [] }
+    var result = [Int]()
+    for item in v.split(separator: ",", omittingEmptySubsequences: false) {
+      guard let n = Int(item), n >= 0 else {
+        throw CmdErr(1, "option requires a list of unsigned numbers separated by commas")
+      }
+      result.append(n)
+    }
+    return result
+  }
+
+  func parseOptions() throws(CmdErr) -> CommandOptions {
+    var options = CommandOptions()
+    // The arguments of c, s, C, S, w, k, K, g, G, o, b and B are optional, and must follow the letter
+    // directly, as in -c, or -w20.
+    let supportedFlags = "Ttc::s::C::S::w::K::k::mg::G::eEjnyHhzo::b::B::"
+    let go = BSDGetopt(supportedFlags)
+
+    if CommandLine.arguments.count == 1 {
+      options.flags.insert([.NOARGS, .TRANSPOSE])
+    }
+
+    // the first character of an option's argument, or a tab if there is none
+    func separator(_ v : String) -> Character {
+      v.first ?? "\t"
+    }
+
+    while let (k, v) = try go.getopt() {
+      switch k {
+        case "T":
+          options.flags.insert(.MTRANSPOSE)
+          options.flags.insert(.TRANSPOSE)
+        case "t":
+          options.flags.insert(.TRANSPOSE)
+        case "c":
+          // input column separator: only one between columns
+          options.flags.insert(.ONEISEPONLY)
+          options.isep = separator(v)
+        case "s":
+          options.isep = separator(v)
+        case "C":
+          options.flags.insert(.ONEOSEPONLY)
+          options.osep = separator(v)
+        case "S":
+          options.osep = separator(v)
+        case "w":
+          options.owidth = number(v)
+          if options.owidth <= 0 {
+            throw CmdErr(1, "width must be a positive integer")
+          }
+        case "K":
+          options.flags.insert(.SKIPPRINT)
+          options.skip = number(v)
+          if options.skip == 0 { options.skip = 1 }
+        case "k":
+          options.skip = number(v)
+          if options.skip == 0 { options.skip = 1 }
+        case "m":
+          options.flags.insert(.NOTRIMENDCOL)
+        case "g":
+          options.gutter = number(v)
+        case "G":
+          options.propgutter = number(v)
+        case "e":
+          options.flags.insert(.ONEPERLINE)
+        case "E":
+          options.flags.insert(.ONEPERCHAR)
+        case "j":
+          options.flags.insert(.RIGHTADJUST)
+        case "n":
+          options.flags.insert(.NULLPAD)
+        case "y":
+          options.flags.insert(.RECYCLE)
+        case "H":
+          options.flags.insert(.DETAILSHAPE)
+          options.flags.insert(.SHAPEONLY)
+        case "h":
+          options.flags.insert(.SHAPEONLY)
+        case "z":
+          options.flags.insert(.SQUEEZE)
+        case "o":
+          options.cord = try list(v)
+        case "b":
+          options.flags.insert(.ICOLBOUNDS)
+          options.icbd = try list(v)
+        case "B":
+          options.flags.insert(.OCOLBOUNDS)
+          options.ocbd = try list(v)
+        default:
+          throw CmdErr(1, usage)
+      }
+    }
+
+    // the number of rows and columns
+    let rest = go.remaining
+    switch rest.count {
+      case 0:
+        break
+      case 1, 2:
+        if rest.count == 2 {
+          options.ocols = max(0, number(rest[1]))
+        }
+        options.orows = max(0, number(rest[0]))
+      default:
+        throw CmdErr(1, "too many arguments.  Usage: rs [ -[csCS][x][kKgGw][N]tTeEnyjhHmz][ rows [ cols]]")
+    }
+    return options
+  }
+
+  // MARK: - Running
+
+  func runCommand() async throws(CmdErr) {
+    do {
+      input = try FileDescriptor.standardInput.readToEnd()
+    } catch {
+      throw CmdErr(1, "reading input: \(error)")
+    }
+
+    getfile()
+    if options.flags.contains(.SHAPEONLY) {
+      output("\(irows) \(icols)\n")
+      flush()
+      return
+    }
+    // with no entries there is nothing to print
+    if elem.isEmpty {
+      flush()
+      return
+    }
+    prepfile()
+    putfile()
+  }
+
+  var outbuf : [UInt8] = []
+  func output(_ text : String) {
+    outbuf.append(contentsOf: text.utf8)
+    if outbuf.count > 65536 { flush() }
+  }
+  func flush() {
+    try? FileDescriptor.standardOutput.writeAll(outbuf)
+    outbuf.removeAll(keepingCapacity: true)
+  }
+
+  /// Gets a line; maintains curline and curlen.  Returns false at the end of the input (the last line,
+  /// if it has no newline, is read but counts as the end).
+  func getline() -> Bool {
+    if irows == 0 {
+      putlength = options.flags.contains(.DETAILSHAPE)
+    } else if options.skip <= 0 {
+      if putlength {   // print the length of the line just finished
+        output(" \(curlen) line \(irows)\n")
+      }
+    }
+
+    var end = inputPosition
+    var more = false
+    while end < input.count {
+      if input[end] == UInt8(ascii: "\n") { more = true; break }
+      end += 1
+    }
+    curline = Array(String(decoding: input[inputPosition..<end], as: UTF8.self))
+    curlen = curline.count
+    // a line has at most LINE_MAX - 1 characters (one more is allowed when it ends the input without a newline)
+    if curlen >= LINE_MAX && (more || curlen > LINE_MAX) {
+      flush()
+      errx(1, "maximum line length (\(LINE_MAX)) exceeded")
+    }
+    if more {
+      inputPosition = end + 1
       return true
     }
+    inputPosition = end
     return false
   }
 
-  func getlist(_ list: inout [Int16], _ p: String) throws(CmdErr) {
-    let components = p.split(separator: ",")
-    for component in components {
-      if let num = Int16(component) {
-        list.append(num)
-      } else {
-        throw CmdErr(1, "option requires a list of unsigned numbers separated by commas")
-      }
-    }
-  }
+  func getfile() {
+    let multisep = !options.flags.contains(.ONEISEPONLY)
+    let nullpad = options.flags.contains(.NULLPAD)
+    let isep = options.isep
 
-  func getnum(_ num: inout Int, _ p: String, _ strict: Bool) -> String {
-    if let parsedNum = Int(p) {
-      num = parsedNum
+    while options.skip > 0 {
+      options.skip -= 1
+      let more = getline()
+      if options.flags.contains(.SKIPPRINT) {
+        output(String(curline) + "\n")
+      }
+      // the input ended among the lines to skip: there is nothing to reshape
+      if !more { return }
+    }
+    options.skip -= 1    // as in the original, the countdown ends below zero
+    _ = getline()
+    if options.flags.contains(.NOARGS) && curlen < options.owidth {
+      options.flags.insert(.ONEPERLINE)
+    }
+    if options.flags.contains(.ONEPERLINE) {
+      icols = 1
     } else {
-      if strict {
-        fatalError("option \(p.prefix(1)) requires an unsigned integer")
-      }
-      num = 0
-    }
-    return "" // Placeholder
-  }
-
-  /*
-   func getptrs(_ sp: [String]) -> [String] {
-   allocsize *= 2
-   elem.reserveCapacity(allocsize)
-   return elem
-   }
-   */
-
-
-  var putlength = false
-
-  // get line; maintain curline, curlen; manage storage
-  func get_line(_ fnl : Bool, _ fline : inout AsyncLineReader.AsyncIterator, _ prevline : String) async throws -> String? {
-
-    if options.irows == 0 {
-      putlength = options.flags.contains(.DETAILSHAPE)
-    }
-    else if options.skip <= 0 {      // don't waste storage
-      if putlength {  // print length, recycle storage
-        print(" \(prevline.count) line \(options.irows)")
+      // count the columns on the first line
+      var p = 0
+      while p < curline.count {
+        if curline[p] == isep && multisep { p += 1; continue }
+        icols += 1
+        while p < curline.count && curline[p] != isep { p += 1 }
+        p += 1
       }
     }
 
-    if fnl { return nil }
-    let curline = try await fline.next()
-    return curline
+    repeat {
+      if options.flags.contains(.ONEPERLINE) {
+        elem.append(curline)
+        if maxlen < curlen { maxlen = curlen }
+        irows += 1
+        continue
+      }
+      var p = 0
+      while p < curline.count {
+        if curline[p] == isep && multisep { p += 1; continue }   // eat up column separators
+        let start = p
+        var entry : [Character] = []
+        if curline[p] != isep {
+          while p < curline.count && curline[p] != isep { p += 1 }   // find the end of the entry
+          entry = Array(curline[start..<p])
+        }
+        // (a separator here, with -c, marks an empty column)
+        if maxlen < entry.count { maxlen = entry.count }
+        elem.append(entry)
+        p += 1
+      }
+      if nullpad {   // pad missing entries
+        while elem.count < irows * icols + icols && elem.count < (irows + 1) * icols {
+          elem.append([])
+        }
+      }
+      irows += 1
+    } while getline()
   }
 
-  // FIXME: does the modifications to options need to be fixed?
+  // MARK: - Shaping
+
   func prepfile() {
-    var opts = self.options!
-    if opts.nelem == 0 {
-      return
-    }
+    let nelem = elem.count
+    if nelem == 0 { return }
 
-    opts.gutter += Int(Double(opts.maxlen) * Double(opts.propgutter) / 100.0)
-    let colw = opts.maxlen + opts.gutter
+    options.gutter += Int(Double(maxlen) * Double(options.propgutter) / 100.0)
+    let colw = maxlen + options.gutter
 
-    if opts.flags.contains(.MTRANSPOSE) {
-      opts.orows = opts.icols
-      opts.ocols = opts.irows
-    } else if opts.orows == 0 && opts.ocols == 0 {
-      opts.ocols = opts.owidth / colw
-      if opts.ocols == 0 {
-        warnx("display width \(opts.owidth) is less than column width \(colw)")
-        opts.ocols = 1
+    if options.flags.contains(.MTRANSPOSE) {
+      options.orows = icols
+      options.ocols = irows
+    } else if options.orows == 0 && options.ocols == 0 {   // decide rows and cols
+      options.ocols = options.owidth / colw
+      if options.ocols == 0 {
+        warnx("display width \(options.owidth) is less than column width \(colw)")
+        options.ocols = 1
       }
-      opts.ocols = min(opts.ocols, opts.nelem)
-      opts.orows = opts.nelem / opts.ocols + (opts.nelem % opts.ocols > 0 ? 1 : 0)
-    } else if opts.orows == 0 {
-      opts.orows = opts.nelem / opts.ocols + (opts.nelem % opts.ocols > 0 ? 1 : 0)
-    } else if opts.ocols == 0 {
-      opts.ocols = opts.nelem / opts.orows + (opts.nelem % opts.orows > 0 ? 1 : 0)
+      if options.ocols > nelem { options.ocols = nelem }
+      options.orows = nelem / options.ocols + (nelem % options.ocols != 0 ? 1 : 0)
+    } else if options.orows == 0 {   // decide on rows
+      options.orows = nelem / options.ocols + (nelem % options.ocols != 0 ? 1 : 0)
+    } else if options.ocols == 0 {   // decide on cols
+      options.ocols = nelem / options.orows + (nelem % options.orows != 0 ? 1 : 0)
     }
 
-    let lp = opts.orows * opts.ocols
-    while opts.elem.count < lp {
-      if opts.flags.contains(.RECYCLE) {
-        opts.elem.append(contentsOf: opts.elem)
-      } else {
-        opts.elem.append(opts.blank)
+    let total = options.orows * options.ocols
+    if options.flags.contains(.RECYCLE) {
+      var k = 0
+      while elem.count < total {
+        elem.append(elem[k])
+        k += 1
       }
     }
+    // entries that are missing are empty
+    while elem.count < total { elem.append([]) }
+    let ocols = options.ocols
+    let orows = options.orows
+    let gutter = options.gutter
+    let usable = options.flags.contains(.RECYCLE) ? total : nelem
 
-    if opts.flags.contains(.RECYCLE) {
-      opts.nelem = lp
-    }
-
-    if opts.flags.contains(.SQUEEZE) {
-      opts.colwidths = Array(repeating: 0, count: opts.ocols)
-      if opts.flags.contains(.TRANSPOSE) {
-        for i in 0..<opts.ocols {
+    colwidths = Array(repeating: 0, count: ocols)
+    if options.flags.contains(.SQUEEZE) {
+      if options.flags.contains(.TRANSPOSE) {
+        var k = 0
+        for i in 0..<ocols {
           var max = 0
-          for j in 0..<opts.orows {
-            let index = j * opts.ocols + i
-            if index < opts.nelem {
-              let length = opts.elem[index].count
-              if length > max {
-                max = length
-              }
-            }
+          for _ in 0..<orows {
+            if k < elem.count, elem[k].count > max { max = elem[k].count }
+            k += 1
           }
-          opts.colwidths[i] = Int16(max + opts.gutter)
+          colwidths[i] = max + gutter
         }
       } else {
-        for i in 0..<opts.ocols {
+        for i in 0..<ocols {
           var max = 0
-          for j in stride(from: i, to: opts.nelem, by: opts.ocols) {
-            let length = opts.elem[j].count
-            if length > max {
-              max = length
-            }
+          var j = i
+          while j < usable {
+            if elem[j].count > max { max = elem[j].count }
+            j += ocols
           }
-          opts.colwidths[i] = Int16(max + opts.gutter)
+          colwidths[i] = max + gutter
         }
       }
     } else {
-      opts.colwidths = Array(repeating: Int16(colw), count: opts.ocols)
+      for i in 0..<ocols { colwidths[i] = colw }
     }
-
-    if !opts.flags.contains(.NOTRIMENDCOL) {
-      if opts.flags.contains(.RIGHTADJUST) {
-        opts.colwidths[0] -= Int16(opts.gutter)
-      } else if opts.ocols > 0 {
-        opts.colwidths[opts.ocols - 1] = 0
+    if !options.flags.contains(.NOTRIMENDCOL) {
+      if options.flags.contains(.RIGHTADJUST) {
+        colwidths[0] -= gutter
+      } else {
+        colwidths[ocols - 1] = 0
       }
     }
-
-    let n = opts.orows * opts.ocols
-    if n > opts.nelem && opts.flags.contains(.RECYCLE) {
-      opts.nelem = n
-    }
-    self.options = opts
+    recycledCount = options.flags.contains(.RECYCLE) ? total : nelem
   }
 
-  func prints(_ s: String, _ col: Int) {
-    let n: Int
-    if options.flags.contains(.ONEOSEPONLY) {
-      n = 1
-    } else {
-      n = Int(options.colwidths[col]) - s.count
-    }
+  var recycledCount = 0
 
+  var osepBytes : [UInt8] { Array(String(options.osep).utf8) }
+
+  func prints(_ s : [Character], _ col : Int) {
+    // a column past the last one (when the input was ragged) has no width
+    let width = col < colwidths.count ? colwidths[col] : 0
+    var n = options.flags.contains(.ONEOSEPONLY) ? 1 : width - s.count
     if options.flags.contains(.RIGHTADJUST) {
-      for _ in 0..<n {
-        print(String(options.osep), terminator: "")
-      }
+      while n > 0 { outbuf.append(contentsOf: osepBytes); n -= 1 }
     }
-
-    print(s, terminator: "")
-
-    for _ in 0..<n {
-      print(String(options.osep), terminator: "")
-    }
+    outbuf.append(contentsOf: String(s).utf8)
+    while n > 0 { outbuf.append(contentsOf: osepBytes); n -= 1 }
+    if outbuf.count > 65536 { flush() }
   }
 
   func putfile() {
+    let orows = options.orows
+    let ocols = options.ocols
     if options.flags.contains(.TRANSPOSE) {
-      for i in 0..<options.orows {
-        for j in stride(from: i, to: options.nelem, by: options.orows) {
-          prints(options.elem[j], j / options.orows)
+      for i in 0..<orows {
+        var j = i
+        while j < recycledCount {
+          prints(elem[j], (j - i) / orows)
+          j += orows
         }
-        print("")
+        outbuf.append(10)
       }
     } else {
-      var k = 0
-      for _ in 0..<options.orows {
-        for j in 0..<options.ocols {
-          if k < options.nelem {
-            prints(options.elem[k], j)
-            k += 1
-          }
+      for i in 0..<orows {
+        for j in 0..<ocols {
+          // entries after the last one are not printed (nor padded)
+          let k = i * ocols + j
+          if k < recycledCount { prints(elem[k], j) }
         }
-        print("")
+        outbuf.append(10)
       }
     }
+    flush()
   }
 }

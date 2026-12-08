@@ -3,9 +3,6 @@
 
 import CMigration
 
-// link, unlink, and getpid
-import stdlib_h
-
 // for ___mb_cur_max
 import Darwin
 
@@ -101,15 +98,17 @@ extension SedProcess {
         // if there was a backup file, remove it
         if let oldfname {
           // make sure the backup name is available
-          stdlib_h.unlink(oldfname)
+          try? FilePath(oldfname).removeFile()
 
-          // FIXME: should oldfname be a URL?
-          if 0 != stdlib_h.link(oldfname, sti.fname) {
+          // keep the original as the backup: hard link it, or move it if linking fails
+          do {
+            try FilePath(oldfname).createHardLink(to: FilePath(sti.fname))
+          } catch {
             do {
               try posixRename(from: sti.fname, to: oldfname)
             } catch {
               if let tmpfname {
-                stdlib_h.unlink(tmpfname.string)
+                try? tmpfname.removeFile()
                 throw CmdErr(1, "renaming \(sti.fname) to \(oldfname) failed: \(error)")
               }
             }
@@ -122,14 +121,14 @@ extension SedProcess {
             do {
               try outfile.close()
             } catch {
-              stdlib_h.unlink(tmpfname.string)
+              try? tmpfname.removeFile()
               throw CmdErr(1, "closing \(outfname): \(error)")
             }
             
             do {
               try posixRename(from: tmpfname.string, to: inp!.fname)
             } catch {
-              stdlib_h.unlink(tmpfname.string)
+              try? tmpfname.removeFile()
               throw CmdErr(1, "rename \(tmpfname.string) to \(inp!.fname): \(error)")
             }
             
@@ -176,10 +175,10 @@ extension SedProcess {
         let dirbuf = FilePath(fnam).removingLastComponent()
 //        let dirbuf = URL(filePath: fnam).absoluteURL.deletingLastPathComponent()
         let base = FilePath(fnam).lastComponent!
-        let pid = stdlib_h.getpid()
+        let pid = processId
         let stmpfname = ".!\(pid)!\(base)"
         tmpfname = dirbuf.appending(stmpfname)
-        unlink(tmpfname!.string)
+        try? tmpfname!.removeFile()
         
         if outfile != FileDescriptor.standardOutput {
           try? outfile.close()

@@ -808,66 +808,6 @@ class SedProcess {
     /* NOTREACHED */
   }
 
-  /*
-  /**
-   * regexec_e -- a specialized re-run of regexec that sets up the match[] array.
-   * Returns true if it matched, false otherwise.
-   * The original code used a custom regexec with an offset. We mimic that logic with Swift’s NSRegularExpression.
-   */
-  func nsregexec_e(_ preg: NSRegularExpression?,
-                 _ stringPtr: UnsafeMutablePointer<CChar>?,
-                 _ eflags: Int,
-                 _ nomatch: Int,
-                 _ start: Int,
-                 _ stop: Int) -> [regmatch_t]
-  {
-    let re = (preg != nil ? preg : defpreg)
-    guard let stringPtr = stringPtr, let re = re else {
-      return []
-    }
-    // Convert the portion from start..stop into a Swift String
-    let fullLen = stop - start
-    if fullLen < 0 { return [] }
-    let buffer = UnsafeBufferPointer(start: stringPtr + start, count: fullLen)
-    let subString = String(decoding: Array(buffer), as: UTF8.self)
-    
-    var match = [regmatch_t]()
-    
-    do {
-      // Try to match at the beginning
-      // The original code logic might require searching from the start only,
-      // or globally. We'll do a single match from the start here:
-      let nsString = subString as NSString
-      let results = re.firstMatch(in: subString, options: [], range: NSRange(location: 0, length: nsString.length))
-      if let res = results {
-        // populate match[0..] with the captures
-        // We have up to maxnsub + 1 subexpressions in original code
-        // but here we do a simpler approach:
-        for i in 0...maxnsub {
-          if i <= res.numberOfRanges {
-            let rng = res.range(at: i)
-            if rng.location == NSNotFound {
-              match[i].rm_so = -1
-              match[i].rm_eo = -1
-            } else {
-              match[i].rm_so = start + rng.location
-              match[i].rm_eo = start + rng.location + rng.length
-            }
-          } else {
-            match[i].rm_so = -1
-            match[i].rm_eo = -1
-          }
-        }
-        return true
-      } else {
-        return false
-      }
-    } catch {
-      errx(1, "RE error: \(error)")
-    }
-    return false
-  }
-  */
   
   /**
    * strregerror() from the original code would produce a string error
@@ -944,14 +884,6 @@ class SedProcess {
   */
   
   /*
-   * A tiny helper to replicate the regsub memory expansions.
-   */
-  /*
-  func appendToSPACE(_ sp: inout SPACE, _ src: UnsafeMutablePointer<CChar>, _ length: Int) {
-    cspace(&sp, src, length, .APPEND)
-  }
-  */
-  /*
   func appendCharToSPACE(_ sp: inout SPACE, _ c: Character) {
     var local = String(c).utf8.map { CChar(bitPattern: $0) }
     local.append(0)
@@ -991,27 +923,6 @@ class SedProcess {
   }
   */
   
-
-  /*
-  func writeFd(_ fd: Int32, _ buf: UnsafeMutablePointer<CChar>?, _ length: Int) {
-    guard let buf = buf else { return }
-    let written = write(fd, buf, length)
-    if written != length {
-      err(1, "Error writing to fd \(fd)")
-    }
-  }
-  
-  func writeFd(_ fd: FileDescriptor, _ str: String) {
-    // Write the first count bytes of `str`
-    do {
-      if let d = str.data(using: .utf8) {
-        try fd.write(contentsOf: d)
-      }
-    } catch {
-      err(1, "Error writing to fd \(fd)")
-    }
-  }
-  */
   
   /*
    * Helper to write a String to outfile (FileDescriptor)
@@ -1021,21 +932,6 @@ class SedProcess {
       outfile.write(s)
   }
   
-  /**
-   * Rough equivalent to memchr in C for scanning up to "count" bytes
-   * for the character c.  In actual Swift, you'd do safer operations.
-   */
-  /*
-  func memchr(_ ptr: UnsafeMutablePointer<CChar>?, _ value: Int32, _ count: Int) -> UnsafeMutablePointer<CChar>? {
-    guard let ptr = ptr else { return nil }
-    for i in 0..<count {
-      if ptr[i] == CChar(value) {
-        return ptr + i
-      }
-    }
-    return nil
-  }
-  */
   
   /*
    * In the original code, goto new: => finalize line, etc.

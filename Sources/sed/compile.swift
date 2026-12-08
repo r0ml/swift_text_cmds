@@ -411,27 +411,6 @@ extension sed {
     return
   }
   
-  /**
-   * Helper: skip leading whitespace in a CChar buffer and return pointer to first non-whitespace.
-   */
-  /*
-  func skipSpaces(_ buffer: [CChar]) -> UnsafeMutablePointer<CChar>? {
-    // Return pointer to first non-whitespace or nil if we hit null terminator
-    // We'll create a pointer from buffer and advance
-    guard let basePtr = buffer.withUnsafeBufferPointer({ $0.baseAddress }) else {
-      return nil
-    }
-    var ptr = basePtr
-    while ptr.pointee != 0 && isspace(Int32(ptr.pointee)) != 0 {
-      ptr = ptr.advanced(by: 1)
-    }
-    if ptr.pointee == 0 {
-      // ended on '\0'
-      return ptr
-    }
-    return ptr
-  }
-  */
   
   // The code in compile.c uses “addrchar(c)” => check if c in [0-9, /, \, $]
   func addrchar(_ c : Character?) -> Bool {
@@ -769,48 +748,6 @@ extension sed {
     // return nil
   }
   
-  /**
-   * SHIFT function to remove n characters from src after the slash-x escape, etc.
-   */
-/*  func shiftLeft(src: UnsafeMutablePointer<CChar>, n: Int) -> UnsafeMutablePointer<CChar> {
-    var pointer = src
-    let ccount = countNullTerminated(src)
-    // shift everything left by n
-    for _ in 0..<(ccount - n) {
-      pointer.pointee = pointer.advanced(by: n).pointee
-      pointer = pointer.advanced(by: 1)
-    }
-    pointer.pointee = 0
-    return src
-  }
-  */
-  
-  /**
-   * Count the length of a null-terminated CChar buffer
-   */
-  /*
-  func countNullTerminated(_ ptr: UnsafeMutablePointer<CChar>) -> Int {
-    var count = 0
-    var tmp = ptr
-    while tmp.pointee != 0 {
-      count += 1
-      tmp = tmp.advanced(by: 1)
-    }
-    return count
-  }
-  */
-  
-  /**
-   * Reallocate the text pointer to size, returning it as a Swift string in s_subst?
-   * Actually we store in s->new as a Swift String. The code might want a C-string.
-   */
-/*
- func reallocString(_ ptr: UnsafeMutablePointer<CChar>, _ newSize: Int) throws(CompileErr) -> String {
-    // We can convert to Swift string.
-    ptr[newSize-1] = 0 // ensure null
-    return String(cString: ptr)
-  }
- */
   /*
    * compile_flags: parse trailing flags of s/// command, setting s->n, s->p, etc.
    */
