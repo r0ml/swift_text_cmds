@@ -46,54 +46,50 @@ extension pr {
   // Print files with only one column of output
   func onecol(_ options: CommandOptions) async throws(CmdErr) {
     var opts = options
-    let offsetSpaces = String(repeating: " ", count: options.offst)
-    let numberWidth = options.nmwd
-    var lineNumber = 0
-    var eof = false
-
     while let inf = nxtfile(&opts, dt: false) {
       defer { if inf != FileDescriptor.standardInput { try? inf.close() } }
 
       var ff = inf.bytes.lines.makeAsyncIterator()
 
-      while true {
-        var pagecnt = 1
-        var lncnt = 0
+      var eof = false
+      var pagecnt = 1
+      var lncnt = 0
 
-        if options.pgnm != 0 {
-          // skip to specified page
-          if try await inskip(&ff, options.pgnm, options.lines) {
-            continue
-          }
-          pagecnt = options.pgnm
+      if opts.pgnm != 0 {
+        // skip to specified page
+        if try await inskip(&ff, opts.pgnm, opts.lines) {
+          continue
         }
-        // loop by page
-        while !eof {
+        pagecnt = opts.pgnm
+      }
 
-          await ttypause(pagecnt, options: opts);
+      // loop by page
+      while !eof {
+        await ttypause(pagecnt, options: opts)
 
-          var pg = [String]()
+        var pg = [String]()
 
-          // loop by line
-          for linecnt in 0 ..< options.lines {
-            // input next line
-            var lbuf : String
-
-            // The original code will read a line in in chunks if it is too large to fit in the buffer
-            // This version assumes a line will fit in memory
-            do {
-              guard let lb = try await ff.next() else { eof = true; break }
-              lbuf = lb
-            } catch(let e) {
-              break
+        // loop by line
+        for _ in 0 ..< options.lines {
+          // The original code reads a line in in chunks if it is too large to fit in the buffer.
+          // This version assumes a line will fit in memory
+          do {
+            guard let raw = try await ff.next() else { eof = true; break }
+            let lbuf = expandInput(raw, options: opts)
+            // a single column is not padded or cut to a column width: only the line number is added
+            var lin = ""
+            if opts.nmwd != 0 {
+              lncnt += 1
+              lin = addnum(opts.nmwd, lncnt) + String(opts.nmchar)
             }
-
-            let lin = makelin(&lncnt, [lbuf], options: opts)
-            pg.append(lin)
+            pg.append(lin + lbuf)
+          } catch {
+            eof = true
+            break
           }
-
-          try printPage(&pagecnt, pg, options: opts)
         }
+
+        try printPage(&pagecnt, pg, options: opts)
       }
     }
   }

@@ -131,7 +131,7 @@ extension pr {
           if var h = fbuf[j] {
             do {
               if let tlx = try await h.next() {
-                tl = tlx
+                tl = expandInput(tlx, options: opts)
                 fbuf[j] = h
               } else {
                 fbuf[j] = nil
@@ -151,7 +151,7 @@ extension pr {
       }
         // FIXME: set up some deferreds to close files back there
 
-      try printPage(&pagecnt, pg, options:options)
+      try printPage(&pagecnt, pg, options: opts)
 
       while !fbuf.isEmpty && fbuf.last == nil { fbuf.removeLast() }
     }

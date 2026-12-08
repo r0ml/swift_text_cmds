@@ -60,12 +60,59 @@ import CMigration
     return options
   }
   
+  /// Reverses a line, by code point.  If the line is not valid UTF-8, returns what came before the
+  /// first invalid sequence (reversed), and `false`.
+  func reverse(_ line : [UInt8]) -> (text : String, valid : Bool) {
+    var scalars = [Unicode.Scalar]()
+    var iterator = line.makeIterator()
+    var decoder = UTF8()
+    var valid = true
+    decode: while true {
+      switch decoder.decode(&iterator) {
+        case .scalarValue(let scalar): scalars.append(scalar)
+        case .emptyInput: break decode
+        case .error:
+          valid = false
+          break decode
+      }
+    }
+    return (String(String.UnicodeScalarView(scalars.reversed())), valid)
+  }
+
+  /// Writes the lines of `fd` reversed.  Returns false if the input was not valid text.
+  func process(_ fd : FileDescriptor, name : String) async throws -> Bool {
+    var line = [UInt8]()
+    var lines = fd.bytes.makeAsyncIterator()
+
+    func finish() -> Bool {
+      let (text, valid) = reverse(line)
+      // nothing is written for a line that is invalid from its first character
+      if valid || !text.isEmpty {
+        FileDescriptor.standardOutput.write(text + "\n")
+      }
+      line.removeAll(keepingCapacity: true)
+      return valid
+    }
+
+    while let byte = try await lines.next() {
+      if byte == UInt8(ascii: "\n") {
+        if !finish() { return false }
+      } else {
+        line.append(byte)
+      }
+    }
+    // a last line that has no newline is reversed too
+    if !line.isEmpty { return finish() }
+    return true
+  }
+
   func runCommand() async throws(CmdErr) {
     var rval = 0
     if options.args.isEmpty {
       do {
-        for try await line in FileDescriptor.standardInput.bytes.lines {
-          print(String(line.reversed()))
+        if try await !process(FileDescriptor.standardInput, name: "stdin") {
+          FileDescriptor.standardError.write("rev: stdin: Illegal byte sequence\n")
+          rval = 1
         }
       } catch {
         throw CmdErr(1, "read failure on stdin: \(error)")
@@ -73,13 +120,14 @@ import CMigration
     }
     for f in options.args {
       do {
-      let fh = try FileDescriptor(forReading: f)
-        for try await line in fh.bytes.lines {
-          print(String(line.reversed()))
+        let fh = try FileDescriptor(forReading: f)
+        if try await !process(fh, name: f) {
+          FileDescriptor.standardError.write("rev: \(f): Illegal byte sequence\n")
+          rval = 1
         }
         try fh.close()
       } catch {
-        warn("read failure on \(f): \(error)")
+        FileDescriptor.standardError.write("rev: \(f): \(error)\n")
         rval = 1
       }
     }

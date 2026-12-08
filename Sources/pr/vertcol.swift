@@ -61,6 +61,7 @@ extension pr {
       var ff = inf.bytes.lines.makeAsyncIterator()
 
       var lncnt = 0
+      var itemno = 0    // lines read so far, for the line numbers
 
       if options.pgnm != 0 {
         // skip to requested page
@@ -90,7 +91,7 @@ extension pr {
             do {
               guard let lb = try await ff.next() else {
                 eof = true ; break }
-              lbuf = lb
+              lbuf = expandInput(lb, options: opts)
             } catch (let e) {
               break
             }
@@ -103,12 +104,14 @@ extension pr {
         }
 
         var vr : [[String]] = []
+        var vn : [[Int?]] = []     // the line number of each cell
 
         // vc now has some either all the columns for a full page,
         // or some full columns for a page, a partial column, and is
         // missing columns, because I ran out of lines.  The page
         // will need to be rebalanced.  Obviously this only happens at eof
 
+        let consumed = itemno
         if eof {
           /*
            * when -t (no header) is specified the spec requires
@@ -123,25 +126,34 @@ extension pr {
           if cnt == 0 { break }
           let trc = 1 + (cnt - 1) / options.clcnt
 
+          // the lines run down the columns: row i holds the i-th line of each column
           for i in 0..<trc {
-            let ii = i * trc
             var tr : [String] = []
+            var nr : [Int?] = []
             for j in 0..<options.clcnt {
-              let m = ii + j
-              tr.append( m >= k.count ? "" : k[ii+j])
+              let m = j * trc + i
+              tr.append( m >= k.count ? "" : k[m])
+              nr.append( m >= k.count ? nil : consumed + m + 1)
             }
             vr.append(tr)
+            vn.append(nr)
           }
+          itemno += cnt
         } else {
           // Now, transpose the vc array so that each element is a row
           // instead of a column
           for i in 0..<vc[0].count {
             vr.append( vc.map { $0[i] } )
+            vn.append( (0..<options.clcnt).map { consumed + $0 * options.lines + i + 1 } )
           }
+          itemno += vc.reduce(0) { $0 + $1.count }
         }
 
-        let pg = vr.map { makelin(&lncnt, $0, options: opts) }
-        try printPage(&pagecnt, pg, options: opts)
+        var rows : [String] = []
+        for (r, n) in zip(vr, vn) {
+          rows.append(makelin(&lncnt, r, numbers: n, options: opts))
+        }
+        try printPage(&pagecnt, rows, options: opts)
       }
     }
 

@@ -206,10 +206,28 @@ usage: nl [-p] [-b type] [-d delim] [-f type] [-h type] [-i incr] [-l num]
   */
 
   // Line numbering formats
-  enum FORMAT : String {
-    case LN = "%-*d"   // left justified, leading zeros suppressed
-    case RN = "%*d"    // right justified, leading zeros suppressed
-    case RZ = "%0*d"   // right justified, leading zeros kept
+  enum FORMAT {
+    case LN   // left justified, leading zeros suppressed
+    case RN   // right justified, leading zeros suppressed
+    case RZ   // right justified, leading zeros kept
+  }
+
+  /// The line number, in the width and format chosen with -w and -n
+  func formatNumber(_ number : Int) -> String {
+    let digits = String(number)
+    let width = options.width
+    switch options.format {
+      case .LN:
+        return digits + String(repeating: " ", count: max(0, width - digits.count))
+      case .RN:
+        return String(repeating: " ", count: max(0, width - digits.count)) + digits
+      case .RZ:
+        if number < 0 {
+          let magnitude = String(digits.dropFirst())
+          return "-" + String(repeating: "0", count: max(0, width - 1 - magnitude.count)) + magnitude
+        }
+        return String(repeating: "0", count: max(0, width - digits.count)) + digits
+    }
   }
   
   // Section constants
@@ -242,9 +260,13 @@ usage: nl [-p] [-b type] [-d delim] [-f type] [-h type] [-i incr] [-l num]
     
     var line = options.startnum
     var section = Section.BODY
-    let dd = String(options.delim2)
+    // A section delimiter line is the two delimiter characters once (footer), twice (body) or three times (header)
+    let dd = String(options.delim1) + String(options.delim2)
     do {
-      for try await buffer in fp.bytes.lines {
+      for try await rawLine in fp.bytes.lines(true) {
+        // Keep track of whether the line ended in a newline: the last one may not have
+        let hasNewline = rawLine.utf8.last == UInt8(ascii: "\n")
+        let buffer = hasNewline ? String(rawLine.unicodeScalars.dropLast()) : rawLine
         
         var idx : Section?
         if buffer == String(repeating: dd, count: 3) {
@@ -284,15 +306,15 @@ usage: nl [-p] [-b type] [-d delim] [-f type] [-h type] [-i incr] [-l num]
         
         if donumber {
           
-          // print(String(fmtcheck(options.format, "%*d"), options.width, line), terminator: "")
-          print(options.format.rawValue.cFormat(options.width, line), terminator: "")
+          print(formatNumber(line), terminator: "")
           
-          line += options.incr
+          // the line number is a C int: it wraps around rather than growing past 32 bits
+          line = Int(Int32(truncatingIfNeeded: line &+ options.incr))
         } else {
           print(String(repeating: " ", count: options.width), terminator: "")
         }
         print(options.sep, terminator: "")
-        print(buffer)
+        print(buffer, terminator: hasNewline ? "\n" : "")
       }
     } catch {
       throw CmdErr(1, "read error: \(error)")

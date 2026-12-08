@@ -134,6 +134,9 @@ usage: pr [+page] [-col] [-adFfmprt] [-e[ch][gap]] [-h header]
 
   var options : CommandOptions!
 
+  /// How many files could not be opened or examined
+  var failures = 0
+
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
     let supportedFlags = "#adFfmrte?h:i?L:l:n?o:ps?w:"
@@ -162,6 +165,7 @@ usage: pr [+page] [-col] [-adFfmprt] [-e[ch][gap]] [-h header]
           options.dspace = true
         case "e":
           options.eflag = true
+          options.inchar = INCHAR
           var vv = v
           if !v.isEmpty {
             if !v.first!.isNumber {
@@ -214,6 +218,8 @@ usage: pr [+page] [-col] [-adFfmprt] [-e[ch][gap]] [-h header]
             } else if !vv.isEmpty {
               throw CmdErr(1, "pr: invalid value for -i \(v)")
             }
+          } else if !vv.isEmpty {
+            throw CmdErr(1, "pr: invalid value for -i \(vv)")
           } else {
             options.ogap = OGAP
           }
@@ -371,6 +377,13 @@ usage: pr [+page] [-col] [-adFfmprt] [-e[ch][gap]] [-h header]
   }
 
   func runCommand() async throws(CmdErr) {
+    defer { }
+    try await format()
+    // a file that could not be opened or read makes the exit status 1
+    if failures > 0 { throw CmdErr(1) }
+  }
+
+  func format() async throws(CmdErr) {
     if options.merge {
       try await mulfile(options)
     } else if options.clcnt == 1 {

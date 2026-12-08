@@ -62,6 +62,7 @@ extension pr {
         pagecnt = options.pgnm
       }
       var lncnt = 0
+      var itemno = 0    // lines read so far, for the line numbers
 
       // loop by page
       while !eof {
@@ -78,7 +79,7 @@ extension pr {
             // loop by col
             do {
               guard let lb = try await ff.next() else { eof = true; break }
-              lbuf = lb
+              lbuf = expandInput(lb, options: opts)
             } catch(let e) {
               break
             }
@@ -86,11 +87,18 @@ extension pr {
           }
           // now linbuf has a row worth of values
           if eof && linbuf.isEmpty  { break }
+          let realCells = linbuf.count
           if eof && linbuf.count < options.clcnt {
             linbuf.append(contentsOf: Array(repeating: "", count: options.clcnt-linbuf.count))
           }
 
-          let lin = makelin(&lncnt, linbuf, options: opts)
+          // each cell has its own line number
+          var numbers : [Int?] = []
+          for k in 0..<linbuf.count {
+            numbers.append(k < realCells ? itemno + k + 1 : nil)
+          }
+          itemno += realCells
+          let lin = makelin(&lncnt, linbuf, numbers: numbers, options: opts)
           pag.append(lin)
         }
 

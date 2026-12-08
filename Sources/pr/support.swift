@@ -42,14 +42,6 @@
 
 import CMigration 
 
-import errno_h
-import locale_h
-import time_h
-import stdlib_h
-
-// for fstat
-import Darwin
-
 let FORMFEED = "\u{0c}"
 
 extension pr {
@@ -63,8 +55,7 @@ extension pr {
   func nxtfile(_ options : inout CommandOptions, dt : Bool) /* const char **fname, char *buf, int dt */ -> FileDescriptor?
   {
     var inf : FileDescriptor?
-    var timeptr : UnsafeMutablePointer<tm>?
-    var statbuf = Darwin.stat()
+    var when : POSIXtime?
 
 //    options.twice = false
 
@@ -84,22 +75,14 @@ extension pr {
           return inf
         }
 
-        var tv_sec = time_h.time(nil)
-        if tv_sec == -1 {
-          options.errcnt += 1
-          var er = FileDescriptor.standardError
-          let se = String(cString: stdlib_h.strerror(errno))
-          print("pr: cannot get time of day, \(se)", to: &er)
-          return nil
-        }
-        timeptr = localtime(&tv_sec);
+        when = POSIXtime(local: DateTime())
       } else {
         // normal file processing
         let filename = thisarg
         do {
           inf = try FileDescriptor(forReading: filename)
         } catch(let e) {
-          options.errcnt += 1
+          options.errcnt += 1; failures += 1
           if options.nodiag {
             continue
           }
@@ -121,27 +104,17 @@ extension pr {
 
         if let inf {
           if (dt) {
-            var tv_sec = time(nil)
-            if tv_sec == -1 {
-              options.errcnt += 1
-              var er = FileDescriptor.standardError
-              let se = String(cString: stdlib_h.strerror(errno))
-              print("pr: cannot get time of day, \(se)", to: &er)
-              try? inf.close()
-              return nil
-            }
-            timeptr = localtime(&tv_sec);
+            when = POSIXtime(local: DateTime())
           } else {
-            if (Darwin.fstat(inf.rawValue, &statbuf) < 0) {
-              options.errcnt += 1
+            do {
+              when = POSIXtime(local: DateTime(try inf.stat().st_mtim))
+            } catch {
+              options.errcnt += 1; failures += 1
               try? inf.close()
               var err = FileDescriptor.standardError
-              let se = String(cString: stdlib_h.strerror(errno))
-              print("pr: cannot stat \(filename), \(se)", to: &err)
+              print("pr: cannot stat \(filename), \(error)", to: &err)
               return nil
             }
-            var stm = statbuf.st_mtime
-            timeptr = localtime(&stm)
           }
         }
       }
@@ -152,22 +125,18 @@ extension pr {
     /*
      * set up time field used in header
      */
-    if let timeptr {
-      var buf = Array(repeating: CChar(0), count: HDBUF)
-      let n = time_h.strftime(&buf, HDBUF, options.timefrmt, timeptr)
-      if n <= 0 {
-        options.errcnt += 1
+    if let when {
+      let formatted = when.formatted(options.timefrmt ?? TIMEFMTM)
+      if formatted.isEmpty {
+        options.errcnt += 1; failures += 1
         if inf != FileDescriptor.standardInput {
           try? inf.close()
         }
         var se = FileDescriptor.standardError
         print("pr: time conversion failed\n", to: &se)
         return nil
-      } else {
-        if let k = String(validating: buf[0..<n], as: UTF8.self) {
-          options.hdrDate = k
-        }
       }
+      options.hdrDate = String(repeating: " ", count: options.offst) + formatted
     }
     return inf
   }
@@ -182,7 +151,8 @@ extension pr {
    */
   func inskip(_ inf : inout AsyncLineReader.AsyncIterator, _ pgcnt : Int, _ lncnt : Int) async throws(CmdErr) -> Bool  {
 
-    for _ in 0..<lncnt * pgcnt {
+    // page pgcnt is the first one to print, so skip the pages before it
+    for _ in 0..<lncnt * (pgcnt - 1) {
       do {
         let l = try await inf.next()
         if l == nil { return true }
@@ -200,9 +170,9 @@ extension pr {
    * carriage return on /dev/tty.
    */
   func ttypause(_ pagecnt : Int, options: CommandOptions) async {
-    if (options.pauseall || (options.pausefst && pagecnt == 1)) && stdlib_h.isatty(STDOUT_FILENO) != 0 {
+    if (options.pauseall || (options.pausefst && pagecnt == 1)) && FileDescriptor.standardOutput.isTerminal {
       if let ttyfp = try? FileDescriptor(forReading: "/dev/tty") {
-        stdlib_h.putc(7, stderr)
+        FileDescriptor.standardError.write("\u{07}")
         var k = ttyfp.bytes.lines.makeAsyncIterator()
         let _ = try? await k.next()
         try? ttyfp.close()
@@ -285,8 +255,8 @@ extension pr {
         if options.dspace {
           print("")
         }
+        print("")
       }
-      print("")
 
       /*
        * but honor the formfeed request
@@ -436,18 +406,23 @@ extension pr {
     }
   }
 
-  func makelin(_ lncnt : inout Int, _ linbuf : [String], options: CommandOptions) -> String {
+  /// Makes one output line from the cells of a row.  The line number goes before the row, unless the cells
+  /// are numbered individually (`numbers`: one per cell, nil for a cell that holds no line).
+  func makelin(_ lncnt : inout Int, _ linbuf : [String], numbers : [Int?]? = nil, options: CommandOptions) -> String {
     var lin = ""
-    if options.nmwd != 0 {
+    if options.nmwd != 0 && numbers == nil {
       lncnt += 1
-     // add number to column
-      let k = addnum(options.nmwd, lncnt) + String(options.nmchar)
-      lin = k
-     }
+      lin = addnum(options.nmwd, lncnt) + String(options.nmchar)
+    }
 
     for var (i,v) in linbuf.enumerated() {
-
-
+      if let numbers, options.nmwd != 0 {
+        if let n = numbers[i] {
+          lin.append(addnum(options.nmwd, n) + String(options.nmchar))
+        } else {
+          lin.append(String(repeating: " ", count: options.nmwd + 1))
+        }
+      }
 
       if v.count >= options.colwd {
         v = String(v.prefix(options.colwd)) + " "
@@ -455,7 +430,7 @@ extension pr {
 
         // pad to end of column
         if options.sflag {
-          if i != options.clcnt {
+          if i != linbuf.count - 1 {
             v.append(options.schar)
           }
         } else {
@@ -477,17 +452,33 @@ extension pr {
       }
 
       // output line
+      let offset = String(repeating: " ", count: options.offst)
       for buf in pg {
-        try otln(buf, options: options)
+        try otln(offset + buf, options: options)
       }
-      // pad to end of page
-
-      if !options.nohead {
-        try prtail(options.lines-pg.count, false, options: options)
-      }
+      // pad to end of page (or write the form feed)
+      try prtail(options.nohead ? 0 : options.lines - pg.count, false, options: options)
     }
     pagecnt += 1
 
+  }
+
+  /// Expands the input tab character (-e) to spaces, up to the next multiple of the gap.
+  func expandInput(_ line : String, options : CommandOptions) -> String {
+    guard options.ingap != 0, line.contains(options.inchar) else { return line }
+    var result = ""
+    var column = 0
+    for ch in line {
+      if ch == options.inchar {
+        let n = options.ingap - column % options.ingap
+        result += String(repeating: " ", count: n)
+        column += n
+      } else {
+        result.append(ch)
+        column += 1
+      }
+    }
+    return result
   }
 
   // contracting on output
@@ -527,17 +518,13 @@ extension pr {
 
       if inp.first == options.ochar {
         let nn = options.ogap - (pos % options.ogap)
-        outp.append(options.ochar)
+        // a tab character in the data that only reaches the very next column is written as a space
+        outp.append(nn == 1 ? " " : options.ochar)
         pos += nn
         inp.removeFirst()
       }
     }
     return String(outp)
-  }
-
-  func pfail() throws(CmdErr) {
-    let se = String(cString: strerror(errno))
-    throw CmdErr(1, "pr: write failure \(se)")
   }
 
 }
