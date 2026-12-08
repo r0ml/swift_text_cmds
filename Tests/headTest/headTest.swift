@@ -90,5 +90,92 @@ import ShellTesting
     #expect(Bool(false))
   }
 
+  /// The files the cases below refer to
+  func fixtures(_ name : String) throws -> FilePath {
+    let cd = try tmpdir(name)
+    _ = try tmpfile("\(name)/f12", (1...12).map { "line\($0)\n" }.joined())
+    _ = try tmpfile("\(name)/f3", "one\ntwo\nthree\n")
+    _ = try tmpfile("\(name)/nonl", "a\nb\nno newline")
+    _ = try tmpfile("\(name)/utf", "héllo\n日本語\nwörld\n")
+    _ = try tmpfile("\(name)/empty", "")
+    _ = try tmpfile("\(name)/crlf", "a\r\nb\r\nc\r\n")
+    return cd
+  }
 
+  /// Each case is: arguments, standard input, and the output and exit status of the system head
+  @Test("Output matches the system head", arguments: [
+    ([], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", 0),
+    (["-n", "3"], "1\n2\n3\n4\n5\n", "1\n2\n3\n", 0),
+    (["-3"], "1\n2\n3\n4\n5\n", "1\n2\n3\n", 0),
+    (["-n", "3"], "a\nb", "a\nb", 0),
+    (["-c", "5"], "abcdefghij", "abcde", 0),
+    (["-c", "3"], "héllo", "hé", 0),
+    (["-n", "2"], "héllo\n日本語\nx\n", "héllo\n日本語\n", 0),
+    (["-n", "1", "-"], "x\ny\n", "", 1),
+    (["-n", "2", "f12"], "", "line1\nline2\n", 0),
+    (["f12"], "", "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n", 0),
+    (["-n", "3", "f3", "f12"], "", "==> f3 <==\none\ntwo\nthree\n\n==> f12 <==\nline1\nline2\nline3\n", 0),
+    (["-n", "20", "f3"], "", "one\ntwo\nthree\n", 0),
+    (["-3", "f12"], "", "line1\nline2\nline3\n", 0),
+    (["-n", "1", "nonl"], "", "a\n", 0),
+    (["-n", "3", "nonl"], "", "a\nb\nno newline", 0),
+    (["-n", "2", "utf"], "", "héllo\n日本語\n", 0),
+    (["-c", "7", "utf"], "", "héllo\n", 0),
+    (["-c", "4", "f12", "f3"], "", "==> f12 <==\nline\n==> f3 <==\none\n", 0),
+    (["-n", "0", "f3"], "", "", 1),
+    (["-n", "x", "f3"], "", "", 1),
+    (["-c", "0", "f3"], "", "", 1),
+    (["-n", "2", "nosuch"], "", "", 1),
+    (["-n", "2", "nosuch", "f3"], "", "==> f3 <==\none\ntwo\n", 1),
+    (["f3", "nosuch"], "", "==> f3 <==\none\ntwo\nthree\n", 1),
+    (["-n", "2", "empty"], "", "", 0),
+    (["-n", "2", "empty", "f3"], "", "==> empty <==\n\n==> f3 <==\none\ntwo\n", 0),
+    (["-n", "2", "crlf"], "", "a\r\nb\r\n", 0),
+    (["-c", "2", "-n", "2", "f3"], "", "", 1),
+    (["--lines=2", "f3"], "", "one\ntwo\n", 0),
+    (["--lines", "2", "f3"], "", "one\ntwo\n", 0),
+    (["--bytes=4", "f3"], "", "one\n", 0),
+    (["-n2", "f3"], "", "one\ntwo\n", 0),
+    (["-c3", "f3"], "", "one", 0),
+    (["-n", "1", "f3", "-"], "stdin\nline\n", "==> f3 <==\none\n", 1),
+    ([], "", "", 0),
+    (["-n", "5"], "", "", 0),
+    (["-n", "1"], "x", "x", 0),
+    (["-qn", "1", "f3", "f12"], "", "", 1),
+    (["-2", "-n", "1", "f3"], "", "one\n", 0),
+    (["-n", "1000000", "f3"], "", "one\ntwo\nthree\n", 0),
+    (["-n", "-1", "f3"], "", "", 1),
+    (["-5", "--", "f3"], "", "one\ntwo\nthree\n", 0),
+    (["-n", "1", "f3", "f3", "f3"], "", "==> f3 <==\none\n\n==> f3 <==\none\n\n==> f3 <==\none\n", 0),
+  ] as [([String], String, String, Int)]) func matches_system(_ args : [String], _ input : String, _ expected : String, _ status : Int) async throws {
+    let cd = try fixtures("head_cases")
+    defer { rm(cd) }
+    if status == 0 {
+      try await run(withStdin: input, output: expected, args: args, cd: cd)
+    } else {
+      try await run(withStdin: input, status: status, output: expected, error: /./, args: args, cd: cd)
+    }
+  }
+
+  @Test("Binary data passes through unchanged") func binary() async throws {
+    let data = [UInt8](0...255) + [UInt8](0...255)
+    let f = try tmpfile("head_binary", data)
+    defer { rm(f) }
+    try await run(output: Array(data.prefix(300)), args: "-c", "300", f)
+  }
+
+  @Test("-n counts lines in a binary file") func binary_lines() async throws {
+    let data : [UInt8] = [1, 2, 10, 3, 4, 10, 5, 6, 10, 7]
+    let f = try tmpfile("head_binary_lines", data)
+    defer { rm(f) }
+    try await run(output: [1, 2, 10, 3, 4, 10], args: "-n", "2", f)
+  }
+
+  @Test("A large file is cut at the requested line") func large() async throws {
+    let text = (1...20000).map { "line \($0)\n" }.joined()
+    let f = try tmpfile("head_large", text)
+    defer { rm(f) }
+    let expected = (1...15000).map { "line \($0)\n" }.joined()
+    try await run(output: expected, args: "-n", "15000", f)
+  }
 }

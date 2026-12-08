@@ -6,7 +6,7 @@
 
 import ShellTesting
 
-struct joinTest : ShellTest {
+@Suite(.serialized) struct joinTest : ShellTest {
   let cmd = "join"
   let suiteBundle = "text_cmds_joinTest"
 
@@ -50,5 +50,146 @@ struct joinTest : ShellTest {
     }
   }
 
+  /// The files the cases below refer to
+  static let fixtureFiles : [(String, String)] = [
+    ("a", "1 apple\n2 banana\n3 cherry\n5 elder\n"),
+    ("b", "1 red\n2 yellow\n4 date\n5 purple\n"),
+    ("dup1", "1 a\n1 b\n2 c\n"),
+    ("dup2", "1 x\n1 y\n3 z\n"),
+    ("colon1", "1:a:b\n2:c:d\n3:e:f\n"),
+    ("colon2", "1:X\n2:Y\n4:Z\n"),
+    ("empty", ""),
+    ("tabs1", "1\tfoo\tbar\n2\tbaz\tqux\n"),
+    ("tabs2", "1\tAA\n2\tBB\n"),
+    ("k1", "x 1 a\ny 2 b\nz 3 c\n"),
+    ("k2", "1 p\n2 q\n4 r\n"),
+    ("case1", "A one\nb two\nC three\n"),
+    ("case2", "a ONE\nB TWO\nd FOUR\n"),
+    ("sp1", "1   a    b\n2 c d\n"),
+    ("sp2", "1 X\n  2   Y\n"),
+    ("blank1", "1 a\n\n2 b\n"),
+    ("nonl1", "1 a\n2 b"),
+    ("nonl2", "1 x\n2 y"),
+    ("wide1", "1 a b c d\n2 e f g h\n"),
+    ("wide2", "1 w x\n2 y z\n"),
+    ("u1", "é 1\nx 2\n"),
+    ("u2", "é A\ny B\n"),
+    ("e1", "1,a,,c\n2,,b,\n3,x\n"),
+    ("e2", "1,,q\n2,r,s\n4,t\n"),
+    ("p1", "1|a\n2|b\n"),
+    ("p2", "1|X\n3|Y\n"),
+  ]
 
+  func fixtures(_ name : String) throws -> FilePath {
+    let cd = try tmpdir(name)
+    for (file, text) in Self.fixtureFiles {
+      _ = try tmpfile("\(name)/\(file)", text)
+    }
+    return cd
+  }
+
+  /// Each case is: arguments, standard input, and the output and exit status of the system join
+  @Test("Output matches the system join", arguments: [
+    (["a", "b"], "", "1 apple red\n2 banana yellow\n5 elder purple\n", 0),
+    (["-a", "1", "a", "b"], "", "1 apple red\n2 banana yellow\n3 cherry\n5 elder purple\n", 0),
+    (["-a", "2", "a", "b"], "", "1 apple red\n2 banana yellow\n4 date\n5 elder purple\n", 0),
+    (["-a", "1", "-a", "2", "a", "b"], "", "1 apple red\n2 banana yellow\n3 cherry\n4 date\n5 elder purple\n", 0),
+    (["-v", "1", "a", "b"], "", "3 cherry\n", 0),
+    (["-v", "2", "a", "b"], "", "4 date\n", 0),
+    (["-v", "1", "-v", "2", "a", "b"], "", "3 cherry\n4 date\n", 0),
+    (["-e", "NONE", "-a", "1", "-o", "0,1.2,2.2", "a", "b"], "", "1 apple red\n2 banana yellow\n3 cherry NONE\n5 elder purple\n", 0),
+    (["-e", "NONE", "-a", "1", "-a", "2", "-o", "0,1.2,2.2", "a", "b"], "", "1 apple red\n2 banana yellow\n3 cherry NONE\n4 NONE date\n5 elder purple\n", 0),
+    (["-o", "1.2,2.2", "a", "b"], "", "apple red\nbanana yellow\nelder purple\n", 0),
+    (["-o", "0", "a", "b"], "", "1\n2\n5\n", 0),
+    (["-o", "2.1,1.1", "a", "b"], "", "1 1\n2 2\n5 5\n", 0),
+    (["dup1", "dup2"], "", "1 a x\n1 a y\n1 b x\n1 b y\n", 0),
+    (["-a", "1", "dup1", "dup2"], "", "1 a x\n1 a y\n1 b x\n1 b y\n2 c\n", 0),
+    (["-t", ":", "colon1", "colon2"], "", "1:a:b:X\n2:c:d:Y\n", 0),
+    (["-t", ":", "-a", "1", "colon1", "colon2"], "", "1:a:b:X\n2:c:d:Y\n3:e:f\n", 0),
+    (["-t", ":", "-o", "1.2,2.2", "colon1", "colon2"], "", "a:X\nc:Y\n", 0),
+    (["-t", "\t", "tabs1", "tabs2"], "", "1\tfoo\tbar\tAA\n2\tbaz\tqux\tBB\n", 0),
+    (["-1", "2", "-2", "1", "k1", "k2"], "", "1 x a p\n2 y b q\n", 0),
+    (["-j", "2", "k1", "k2"], "", "", 0),
+    (["-j1", "2", "-j2", "1", "k1", "k2"], "", "", 1),
+    (["-i", "case1", "case2"], "", "", 1),
+    (["case1", "case2"], "", "", 0),
+    (["-i", "-a", "1", "case1", "case2"], "", "", 1),
+    (["sp1", "sp2"], "", "1 a b X\n2 c d Y\n", 0),
+    (["-t", " ", "sp1", "sp2"], "", "1   a    b X\n", 0),
+    (["blank1", "a"], "", "1 a apple\n", 0),
+    (["nonl1", "nonl2"], "", "1 a x\n2 b y\n", 0),
+    (["-a", "1", "-a", "2", "nonl1", "nonl2"], "", "1 a x\n2 b y\n", 0),
+    (["wide1", "wide2"], "", "1 a b c d w x\n2 e f g h y z\n", 0),
+    (["-o", "1.1,1.5,2.3", "wide1", "wide2"], "", "1 d x\n2 h z\n", 0),
+    (["-o", "1.9", "wide1", "wide2"], "", "\n\n", 0),
+    (["u1", "u2"], "", "é 1 A\n", 0),
+    (["empty", "a"], "", "", 0),
+    (["a", "empty"], "", "", 0),
+    (["-a", "1", "a", "empty"], "", "1 apple\n2 banana\n3 cherry\n5 elder\n", 0),
+    (["-a", "2", "empty", "a"], "", "1 apple\n2 banana\n3 cherry\n5 elder\n", 0),
+    (["-", "b"], "1 stdin\n2 in\n", "1 stdin red\n2 in yellow\n", 0),
+    (["a", "-"], "1 stdin\n5 in\n", "1 apple stdin\n5 elder in\n", 0),
+    (["a", "nosuch"], "", "", 1),
+    (["nosuch", "a"], "", "", 1),
+    (["a"], "", "", 1),
+    ([], "", "", 1),
+    (["-a", "3", "a", "b"], "", "", 1),
+    (["-v", "x", "a", "b"], "", "", 1),
+    (["-1", "0", "a", "b"], "", "", 1),
+    (["-e", "X", "a", "b"], "", "1 apple red\n2 banana yellow\n5 elder purple\n", 0),
+    (["-o", "3.1", "a", "b"], "", "", 1),
+    (["-o", "bad", "a", "b"], "", "", 1),
+    (["-t", "ab", "a", "b"], "", "", 1),
+    (["-z", "a", "b"], "", "", 1),
+    (["-a1", "a", "b"], "", "1 apple red\n2 banana yellow\n3 cherry\n5 elder purple\n", 0),
+    (["-v1", "a", "b"], "", "3 cherry\n", 0),
+    (["-e", "", "-a", "1", "-o", "0,2.2", "a", "b"], "", "1 red\n2 yellow\n3 \n5 purple\n", 0),
+    (["-o", "0 1.2 2.2", "a", "b"], "", "1 apple red\n2 banana yellow\n5 elder purple\n", 0),
+    (["-o", "0", "-o", "1.2", "a", "b"], "", "1 apple\n2 banana\n5 elder\n", 0),
+    (["a", "a"], "", "1 apple apple\n2 banana banana\n3 cherry cherry\n5 elder elder\n", 0),
+    (["-v", "1", "-v", "2", "a", "a"], "", "", 0),
+    (["-1", "1", "-2", "1", "-o", "1.1", "a", "b"], "", "1\n2\n5\n", 0),
+    (["-t", ",", "-a", "1", "-e", "X", "-o", "0,1.2,2.2", "e1", "e2"], "", "1,a,X\n2,X,r\n3,x,X\n", 0),
+    (["-t", ",", "e1", "e2"], "", "1,a,,c,,q\n2,,b,,r,s\n", 0),
+    (["-t", ",", "-a", "1", "-a", "2", "e1", "e2"], "", "1,a,,c,,q\n2,,b,,r,s\n3,x\n4,t\n", 0),
+    (["-t", ",", "-e", "Z", "-o", "1.1,1.2,2.2", "e1", "e2"], "", "1,a,Z\n2,Z,r\n", 0),
+    (["-a", "1", "blank1", "a"], "", "1 a apple\n\n2 b\n", 0),
+    (["-a", "2", "blank1", "a"], "", "1 a apple\n2 banana\n3 cherry\n5 elder\n", 0),
+    (["-v", "1", "blank1", "a"], "", "\n2 b\n", 0),
+    (["-a", "1", "-a", "2", "blank1", "blank1"], "", "1 a a\n\n2 b b\n", 0),
+    (["-t", " ", "sp1", "sp2"], "", "1   a    b X\n", 0),
+    (["-t", ":", "-j", "2", "colon1", "colon2"], "", "", 0),
+    (["-j2", "2", "-j1", "1", "k1", "k2"], "", "", 1),
+    (["-o", "1.1", "-o", "2.2", "a", "b"], "", "1 red\n2 yellow\n5 purple\n", 0),
+    (["-o", "1.1", "2.2", "a", "b"], "", "", 1),
+    (["-a", "a", "b"], "", "", 1),
+    (["-a", "-a", "1", "a", "b"], "", "", 1),
+    (["-e", "E", "-o", "1.1,2.1,1.2", "dup1", "dup2"], "", "1 1 a\n1 1 a\n1 1 b\n1 1 b\n", 0),
+    (["-1", "1", "-2", "2", "a", "k2"], "", "", 0),
+    (["-t", "\t", "-a", "1", "tabs1", "tabs2"], "", "1\tfoo\tbar\tAA\n2\tbaz\tqux\tBB\n", 0),
+    (["-v", "2", "-o", "0,2.2", "a", "b"], "", "4 date\n", 0),
+    (["-v", "1", "-o", "0,1.2", "a", "b"], "", "3 cherry\n", 0),
+    (["-a", "1", "-v", "2", "a", "b"], "", "", 1),
+    (["-a", "1", "-e", "-", "-o", "1.2,2.2", "a", "b"], "", "apple red\nbanana yellow\ncherry -\nelder purple\n", 0),
+    (["-j", "2", "-a", "2", "k2", "k1"], "", "1 x a\n2 y b\n3 z c\n", 0),
+    (["-t", "|", "p1", "p2"], "", "1|a|X\n", 0),
+  ] as [([String], String, String, Int)]) func matches_system(_ args : [String], _ input : String, _ expected : String, _ status : Int) async throws {
+    let cd = try fixtures("join_cases")
+    defer { rm(cd) }
+    if status == 0 {
+      try await run(withStdin: input, output: expected, args: args, cd: cd)
+    } else {
+      try await run(withStdin: input, status: status, output: expected, error: /./, args: args, cd: cd)
+    }
+  }
+
+  @Test("A missing file is reported") func missing_file() async throws {
+    let a = try tmpfile("join_missing_a", "1 a\n")
+    defer { rm(a) }
+    try await run(status: 1, error: /nosuch/, args: a, "/nonexistent/nosuch")
+  }
+
+  @Test("Standard input cannot be both files") func both_stdin() async throws {
+    try await run(withStdin: "1 a\n", status: 1, error: /only one input file may be stdin/, args: "-", "-")
+  }
 }

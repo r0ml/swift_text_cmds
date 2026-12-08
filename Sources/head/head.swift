@@ -32,51 +32,57 @@
 
 import CMigration
 
-extension FileDescriptor {
-  func readLine() -> String? {
-    var line = ""
-    while let char = try? self.readUpToCount(1) {
-      let string = String(decoding: char, as: UTF8.self)
-      if string.isEmpty { break }
-      if string == "\n" {
-        line += string
-        break
-      }
-      line += string
-    }
-    return line.isEmpty ? nil : line
-  }
-}
-
 @main final class head : ShellCommand {
-  
-  func head(_ file: FileDescriptor, lines: Int) {
-    var count = lines
-    while count > 0, let line = file.readLine() {
-      print(line, terminator: "")
-      count -= 1
+
+  /// Writes text to standard output.  Everything goes through the file descriptor, so that headers and
+  /// file contents stay in order.
+  func output(_ text : String) {
+    try? FileDescriptor.standardOutput.writeAll(Array(text.utf8))
+  }
+
+  /// Copies the first `lines` lines of `file` to standard output, byte for byte.
+  func head(_ file: FileDescriptor, lines: Int) throws {
+    var remaining = lines
+    while remaining > 0 {
+      let chunk = try file.readUpToCount(4096)
+      if chunk.isEmpty { break }
+      var end = chunk.count
+      for (i, byte) in chunk.enumerated() where byte == UInt8(ascii: "\n") {
+        remaining -= 1
+        if remaining == 0 {
+          end = i + 1
+          break
+        }
+      }
+      try FileDescriptor.standardOutput.writeAll(chunk[..<end])
     }
   }
   
+  /// Copies the first `bytes` bytes of `file` to standard output.
   func headBytes(_ file: FileDescriptor, bytes: Int) throws {
     var remainingBytes = bytes
     let bufferSize = 4096
-  //  var buffer = Data(repeating: 0, count: bufferSize)
     
     while remainingBytes > 0 {
       let bytesToRead = min(bufferSize, remainingBytes)
       let data = try file.readUpToCount(bytesToRead)
       guard !data.isEmpty else { break }
       remainingBytes -= data.count
-      try FileDescriptor.standardOutput.write(data)
+      try FileDescriptor.standardOutput.writeAll(data)
     }
   }
   
-  func obsolete(_ args: inout [String]) {
+  /// Turns the obsolete `-number` option into `-n number`.  Only the options are looked at: the scan
+  /// stops at `--` or at the first argument that is not an option.
+  func obsolete(_ args: [String]) -> [String] {
+    var result = args
     for (index, arg) in args.enumerated() {
-      guard arg.starts(with: "-"), arg.dropFirst().allSatisfy({ $0.isNumber }) else { continue }
-      args[index] = "-n" + String(arg.dropFirst())
+      if arg == "--" || !arg.starts(with: "-") || arg == "-" { break }
+      if arg.dropFirst().allSatisfy({ $0.isNumber }) {
+        result[index] = "-n" + String(arg.dropFirst())
+      }
     }
+    return result
   }
   
   var usage : String = "usage: head [-n lines | -c bytes] [file ...]"
@@ -99,10 +105,7 @@ extension FileDescriptor {
       .init("lines", .required_argument),
     ]
     
-    let go = BSDGetopt_long("c:n:", oo)
-    
-    // FIXME: put this back
-    //               obsolete(&args)
+    let go = BSDGetopt_long("c:n:", oo, obsolete(Array(CommandLine.arguments.dropFirst())))
     
     while let (k, v) = try go.getopt_long() {
       switch k {
@@ -136,36 +139,44 @@ extension FileDescriptor {
   }
   
   func runCommand() throws(CmdErr) {
-    let useStandardInput = options.args.isEmpty
-    if useStandardInput {
+    func process(_ fileHandle : FileDescriptor) throws {
       if let lineCount = options.lineCount {
-        head(FileDescriptor.standardInput, lines: lineCount)
+        try head(fileHandle, lines: lineCount)
       } else if let byteCount = options.byteCount {
-        try? headBytes(FileDescriptor.standardInput, bytes: byteCount)
-      }
-    } else {
-      var se = FileDescriptor.standardError
-      for file in options.args {
-//        let u = URL(filePath: file)
-        var fileHandle : FileDescriptor
-        do {
-          fileHandle = try FileDescriptor(forReading: file)
-        } catch( let e) {
-          print("Cannot open file: \(file) \(e))", to: &se)
-          continue
-        }
-        
-        if options.args.count > 1 {
-          print("\n==> \(file) <==")
-        }
-        
-        if let lineCount = options.lineCount {
-          head(fileHandle, lines: lineCount)
-        } else if let byteCount = options.byteCount {
-          try? headBytes(fileHandle, bytes: byteCount)
-        }
-        try? fileHandle.close()
+        try headBytes(fileHandle, bytes: byteCount)
       }
     }
+
+    if options.args.isEmpty {
+      try? process(FileDescriptor.standardInput)
+      return
+    }
+
+    var failed = false
+    var first = true
+    for file in options.args {
+      let fileHandle : FileDescriptor
+      do {
+        fileHandle = try FileDescriptor(forReading: file)
+      } catch {
+        FileDescriptor.standardError.write("\(programName): \(file): \(error)\n")
+        failed = true
+        continue
+      }
+
+      if options.args.count > 1 {
+        output("\(first ? "" : "\n")==> \(file) <==\n")
+      }
+      first = false
+
+      do {
+        try process(fileHandle)
+      } catch {
+        FileDescriptor.standardError.write("\(programName): \(file): \(error)\n")
+        failed = true
+      }
+      try? fileHandle.close()
+    }
+    if failed { throw CmdErr(1) }
   }
 }

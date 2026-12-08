@@ -50,21 +50,64 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
     var aflag = false
     var vflag = false
     var empty : String? =  nil
-    var spans = true
     var joinout = true
-    var tabchar : Character = "\t"
+    /// The field separator given with -t; without it, fields are separated by runs of blanks
+    var tabchar : Character? = nil
     var olist : [(fileno: Int, fieldno: Int)]? = nil
-    var F1 = INPUT(fp : FileDescriptor.standardInput, number: 1)
-    var F2 = INPUT(fp : FileDescriptor.standardInput, number: 2)
+    var F1 = INPUT(number: 1)
+    var F2 = INPUT(number: 2)
     var args : [String] = CommandLine.arguments
   }
 
   var options : CommandOptions!
 
+  /// The fields of one input line
+  typealias Fields = [Substring]
+
+  /// The state of one input file.  Lines are read until one is found whose join field differs, so that
+  /// `set` holds all the consecutive lines having the same join field.
+  struct INPUT {
+    var number : Int
+    var joinf : Int = 0                 // join field (-1, -2, -j)
+    var unpair = false                  // output unpairable lines (-a, -v)
+    var set : [Fields] = []             // set of lines with the same join field
+    var pushback : Fields? = nil        // the first line of the next set
+  }
+
+  /// Rewrites the historical form of `-a` (without an argument) so that getopt can handle it.
+  /// (The system join does not accept the other historical forms, `-j1 n` and `-o arg arg`.)
+  func obsolete(_ args : [String]) throws(CmdErr) -> [String] {
+    var argv = args
+    var i = 0
+    while i < argv.count {
+      let ap = argv[i]
+      /* Return if "--". */
+      if ap.hasPrefix("--") { break }
+      /* skip if not an option */
+      guard ap.hasPrefix("-"), ap.count >= 2 else { i += 1; continue }
+      let chars = Array(ap)
+      switch chars[1] {
+        case "a":
+          /*
+           * The original join allowed "-a", which meant the same as -a1 plus -a2.  POSIX only
+           * specifies "-a 1" and "-a 2", so use another option flag for the historical form.
+           */
+          if chars.count == 2 && (i + 1 >= argv.count || (argv[i+1] != "1" && argv[i+1] != "2")) {
+            argv[i] = "-\u{1}"
+            warnx("-a option used without an argument; reverting to historical behavior")
+          }
+        default:
+          break
+      }
+      i += 1
+    }
+    return argv
+  }
+
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
     let supportedFlags = "\01a:e:j:1:2:o:t:v:"
-    let go = BSDGetopt(supportedFlags)
+    let go = BSDGetopt(supportedFlags, args: ArraySlice(try obsolete(Array(CommandLine.arguments.dropFirst()))))
 
     while let (k, v) = try go.getopt() {
       switch k {
@@ -100,7 +143,6 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
               options.F1.unpair = true
             case "2":
               options.F2.unpair = true
-              break;
             default:
               throw CmdErr(1, "-a option file number not 1 or 2")
           }
@@ -119,9 +161,8 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
             throw CmdErr(1, "illegal field number -- \(v)")
           }
         case "o":
-          options.olist = try fieldarg(v)
+          options.olist = (options.olist ?? []) + (try fieldarg(v))
         case "t":
-          options.spans = false
           if v.count == 1 {
             options.tabchar = v.first!
           } else {
@@ -149,262 +190,234 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
 
     options.args = go.remaining
     if options.args.count != 2 {
-      throw CmdErr(1)
+      throw CmdErr(1, usage)
     }
     return options
   }
 
+  /// Splits a line into its fields: at each separator character given with -t, or else at runs of blanks.
+  func splitFields(_ line : String) -> Fields {
+    if let tab = options.tabchar {
+      return line.split(separator: tab, omittingEmptySubsequences: false)
+    }
+    return line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+  }
+
   func runCommand() async throws(CmdErr) {
-
-    var f1 : FileDescriptor
-    var f2 : FileDescriptor
-
-    /* Open the files; "-" means stdin. */
-    if options.args[0] == "-" {
-      f1 = FileDescriptor.standardInput
-    } else {
+    func open(_ name : String) throws(CmdErr) -> FileDescriptor {
+      if name == "-" { return FileDescriptor.standardInput }
       do {
-        f1 = try FileDescriptor(forReading: options.args[0])
-      } catch(let e) {
-        throw CmdErr(1, "\(e)")
+        return try FileDescriptor(forReading: name)
+      } catch {
+        throw CmdErr(1, "\(name): \(error)")
       }
     }
-
-    if options.args[1] == "-" {
-      f2 = FileDescriptor.standardInput
-    } else {
-      do {
-        f2 = try FileDescriptor(forReading: options.args[1])
-      } catch(let e) {
-        throw CmdErr(1, "\(e)")
-      }
-    }
-    if f2 == FileDescriptor.standardInput && f1 == FileDescriptor.standardInput {
+    if options.args[0] == "-" && options.args[1] == "-" {
       throw CmdErr(1, "only one input file may be stdin")
     }
+    let f1 = try open(options.args[0])
+    let f2 = try open(options.args[1])
 
-    var f2i = f2.bytes.lines.makeAsyncIterator()
+    var in1 = options.F1
+    var in2 = options.F2
     var f1i = f1.bytes.lines.makeAsyncIterator()
+    var f2i = f2.bytes.lines.makeAsyncIterator()
 
-    var prev1 : [Substring]?
-    var prev2 : [Substring]?
-
-    do {
-      repeat {
-        prev1 = try await f1i.next()?.split(separator: options.tabchar, omittingEmptySubsequences: false)
-      } while (prev1 != nil && prev1!.count <= options.F1.joinf)
-                repeat {
-        prev2 = try await f2i.next()?.split(separator: options.tabchar, omittingEmptySubsequences: false)
-      } while (prev2 != nil && prev2!.count <= options.F2.joinf)
-    } catch(let e) {
-      throw CmdErr(1, "reading input file: \(e)")
-    }
-
-//    if prev1 == nil || prev2 == nil { return }
+    // Read the first set from each file
+    try await slurp(&in1, &f1i)
+    try await slurp(&in2, &f2i)
 
     // This version assumes that both files are sorted on the join field and does a merge
-    var f1l = try await slurp(&f1i, delimiter: options.tabchar, keyfield: options.F1.joinf, nextline: &prev1)
-    var f2l = try await slurp(&f2i, delimiter: options.tabchar, keyfield: options.F2.joinf, nextline: &prev2)
-
-    while true {
-      let f1k = f1l.isEmpty ? nil : f1l[0][options.F1.joinf]
-      let f2k = f2l.isEmpty ? nil : f2l[0][options.F2.joinf]
-
-      guard f1k != nil || f2k != nil else { break }
-      
-      if let f1k, let f2k, f1k == f2k {
+    while !in1.set.isEmpty && !in2.set.isEmpty {
+      let cval = cmp(in1.set[0], in1.joinf, in2.set[0], in2.joinf)
+      if cval == 0 {
+        /* Oh joy, oh rapture, oh beauty divine! */
         if options.joinout {
-          try joinlines(f1l, f2l)
+          joinlines(in1, in2)
         }
-        f1l = try await slurp(&f1i, delimiter: options.tabchar, keyfield: options.F1.joinf, nextline: &prev1)
-        f2l = try await slurp(&f2i, delimiter: options.tabchar, keyfield: options.F2.joinf, nextline: &prev2)
-      } else if let f1k, f2k == nil || f1k < f2k! {
-        if options.F1.unpair {
-          try joinlines(f1l, nil)
+        try await slurp(&in1, &f1i)
+        try await slurp(&in2, &f2i)
+      } else if cval < 0 {
+        /* File 1 takes the lead; discard or output the unpaired set */
+        if in1.unpair {
+          joinlines(in1, nil)
         }
-        f1l = try await slurp(&f1i, delimiter: options.tabchar, keyfield: options.F1.joinf, nextline: &prev1)
+        try await slurp(&in1, &f1i)
       } else {
-        if options.F2.unpair {
-          try joinlines(nil, f2l)
+        if in2.unpair {
+          joinlines(in2, nil)
         }
-        f2l = try await slurp(&f2i, delimiter: options.tabchar, keyfield: options.F2.joinf, nextline: &prev2)
-      }
-      /*
-      if prev1 == nil && prev2 == nil {
-        try joinlines(f1l, f2l, options: options)
-        break
-      }
-       */
-    }
-  }
-
-  /*
-   * There's a structure per input file which encapsulates the state of the
-   * file.  We repeatedly read lines from each file until we've read in all
-   * the consecutive lines from the file with a common join field.  Then we
-   * compare the set of lines with an equivalent set from the other file.
-   */
-  struct LINE {
-    var line : String
-    var fields : [Substring]   // line field(s)
-                               //  u_long fieldcnt;  /* line field(s) count */
-                               //  u_long fieldalloc;  /* line field(s) allocated count */
-  }
-
-  struct INPUT {
-    var fp : FileDescriptor
-    var joinf : Int = 0        // join field (-1, -2, -j)
-    var unpair = false          // output unpairable lines (-a)
-    var number : UInt           // 1 for file 1, 2 for file 2
-
-    var set : [LINE] = []       // set of lines with same field
-    var pushbool : Bool = false // if pushback is set
-    var pushback : Int = 0     // line on the stack
-    var setcnt : Int = 0       // set count
-  }
-
-  /// Read all of the lines from an input file that have the same join field.
-  func slurp(_ F : inout AsyncLineReader.AsyncIterator, delimiter: Character, keyfield joinf: Int, nextline lastlp : inout [Substring]?) async throws(CmdErr) -> [[Substring]] {
-    var res = [[Substring]]()
-    guard let lastk = lastlp?[joinf] else { return res }
-    while true {
-      do {
-        let fields = lastlp!
-        if fields.count > joinf { // && !fields[joinf].isEmpty {
-          if fields[joinf] == lastk {
-            res.append(fields)
-          } else {
-            lastlp = fields
-            return res
-          }
-        }
-        lastlp = try await F.next()?.split(separator: delimiter, omittingEmptySubsequences: false)
-        if lastlp == nil {
-          return res
-        }
-      } catch(let e) {
-        throw CmdErr(1, "\(e)")
+        try await slurp(&in2, &f2i)
       }
     }
-  }
-
-  func joinlines(_ F1 : [[Substring]]?, _ F2 : [[Substring]]? ) throws(CmdErr) {
 
     /*
-     * Output the results of a join comparison.  The output may be from
-     * either file 1 or file 2 (in which case the first argument is the
-     * file from which to output) or from both.
+     * One file is exhausted; if the other has unpairable lines to print, print the rest of it
      */
-    if F2 == nil {
-      F1!.forEach{ outoneline(1, $0) }
-    } else if F1 == nil {
-      F2!.forEach { outoneline(2, $0) }
+    if in1.unpair {
+      while !in1.set.isEmpty {
+        joinlines(in1, nil)
+        try await slurp(&in1, &f1i)
+      }
+    }
+    if in2.unpair {
+      while !in2.set.isEmpty {
+        joinlines(in2, nil)
+        try await slurp(&in2, &f2i)
+      }
+    }
+  }
+
+  /// Reads all of the consecutive lines from an input file that have the same join field.
+  /// When the file is exhausted, `set` is left empty.
+  func slurp(_ F : inout INPUT, _ lines : inout AsyncLineReader.AsyncIterator) async throws(CmdErr) {
+    F.set = []
+    var first : Fields
+    if let p = F.pushback {
+      first = p
+      F.pushback = nil
+    } else if let l = try await readFields(&lines) {
+      first = l
     } else {
-      for f1 in F1! {
-        for f2 in F2! {
-          outtwolines(f1, f2)
-        }
+      return
+    }
+    F.set.append(first)
+    while let next = try await readFields(&lines) {
+      if cmp(first, F.joinf, next, F.joinf) == 0 {
+        F.set.append(next)
+      } else {
+        F.pushback = next
+        return
       }
     }
   }
 
-  func outoneline(_ number : Int, _ line : [Substring]) {
-    /*
-     * Output a single line from one of the files, according to the
-     * join rules.  This happens when we are writing unmatched single
-     * lines.  Output empty fields in the right places.
-     */
+  func readFields(_ lines : inout AsyncLineReader.AsyncIterator) async throws(CmdErr) -> Fields? {
+    do {
+      if let line = try await lines.next() {
+        return splitFields(line)
+      }
+      return nil
+    } catch {
+      throw CmdErr(1, "reading input file: \(error)")
+    }
+  }
+
+  /// Compares the join fields of two lines.  A line without the field sorts after one that has it.
+  func cmp(_ lp1 : Fields, _ fieldno1 : Int, _ lp2 : Fields, _ fieldno2 : Int) -> Int {
+    if lp1.count <= fieldno1 {
+      return lp2.count <= fieldno2 ? 0 : 1
+    }
+    if lp2.count <= fieldno2 {
+      return -1
+    }
+    let a = lp1[fieldno1].utf8
+    let b = lp2[fieldno2].utf8
+    if a.elementsEqual(b) { return 0 }
+    return a.lexicographicallyPrecedes(b) ? -1 : 1
+  }
+
+  /// The separator written between output fields
+  var separator : String { options.tabchar.map { String($0) } ?? " " }
+
+  /// Output the results of a join comparison.  The output may be from either file 1 or file 2 (in which
+  /// case the first argument is the file from which to output) or from both.
+  func joinlines(_ F1 : INPUT, _ F2 : INPUT?) {
+    if let F2 {
+      for l1 in F1.set {
+        for l2 in F2.set {
+          outtwolines(F1, l1, F2, l2)
+        }
+      }
+    } else {
+      for l in F1.set {
+        outoneline(F1, l)
+      }
+    }
+  }
+
+  /// Output a single line from one of the files, according to the join rules.  This happens when we are
+  /// writing unmatched single lines.  Output empty fields in the right places.
+  func outoneline(_ F : INPUT, _ line : Fields) {
+    var out = OutputLine()
     if let olist = options.olist {
-      var needsep = false
       for ol in olist {
-        if ol.fileno == number {
-          outfield(line, ol.fieldno-1, false, needsep)
-        }
-        else if ol.fileno == 0 {
-          outfield(line, number == 1 ? options.F1.joinf : options.F2.joinf, false, needsep)
+        if ol.fileno == F.number {
+          outfield(&out, line, ol.fieldno-1, false)
+        } else if ol.fileno == 0 {
+          outfield(&out, line, F.joinf, false)
         } else {
-          outfield(line, 0, true, needsep)
+          outfield(&out, line, 0, true)
         }
-        needsep = true
       }
     } else {
-      /*
-       * Output the join field, then the remaining fields.
-       */
-      outfield(line, number == 1 ? options.F1.joinf : options.F2.joinf, false, false)
-      for i in 0..<line.count {
-        if (number == 1 ? options.F1.joinf : options.F2.joinf) != i {
-          outfield(line, i, false, true)
-        }
+      /* Output the join field, then the remaining fields. */
+      outfield(&out, line, F.joinf, false)
+      for i in 0..<line.count where F.joinf != i {
+        outfield(&out, line, i, false)
       }
     }
-    print("")
+    out.finish()
   }
 
-  func outtwolines(_ line1 : [Substring], _ line2 : [Substring]) {
-    /* Output a pair of lines according to the join list (if any). */
+  /// Output a pair of lines according to the join list (if any).
+  func outtwolines(_ F1 : INPUT, _ line1 : Fields, _ F2 : INPUT, _ line2 : Fields) {
+    var out = OutputLine()
     if let olist = options.olist {
-      var needsep = false
       for ol in olist {
         if ol.fileno == 0 {
-          if line1.count > options.F1.joinf {
-            outfield(line1, options.F1.joinf, false, needsep)
-            needsep = true
-          }
-          else {
-            outfield(line2, options.F2.joinf, false, needsep)
-            needsep = true
+          if line1.count > F1.joinf {
+            outfield(&out, line1, F1.joinf, false)
+          } else {
+            outfield(&out, line2, F2.joinf, false)
           }
         } else if ol.fileno == 1 {
-          outfield(line1, ol.fieldno-1, false, needsep)
-          needsep = true
-        }
-        else { /* if (olist[cnt].filenum == 2) */
-          outfield(line2, ol.fieldno-1, false, needsep)
-        }
-      }
-    } else {
-      /*
-       * Output the join field, then the remaining fields from F1
-       * and F2.
-       */
-      outfield(line1, options.F1.joinf, false, false)
-      for i in 0..<line1.count {
-        if options.F1.joinf != i {
-          outfield(line1, i, false, true)
-        }
-      }
-      for i in 0..<line2.count {
-        if options.F2.joinf != i {
-          outfield(line2, i, false, true)
-        }
-      }
-    }
-    print("")
-  }
-
-  func outfield(_ line : [Substring], _ fieldno : Int, _ out_empty : Bool, _ needsep : Bool) {
-    if needsep { print(options.tabchar, terminator: "") }
-    if line.count <= fieldno || out_empty {
-      if let empty = options.empty  {
-        print( empty, terminator: "")
-      }
-    } else {
-      if line[fieldno].isEmpty {
-        if /* unix2003_compat && */ let empty = options.empty {
-          print(empty, terminator: "")
+          outfield(&out, line1, ol.fieldno-1, false)
         } else {
-          return
+          outfield(&out, line2, ol.fieldno-1, false)
         }
-      } else {
-        print(line[fieldno], terminator: "")
       }
+    } else {
+      /* Output the join field, then the remaining fields from F1 and F2. */
+      outfield(&out, line1, F1.joinf, false)
+      for i in 0..<line1.count where F1.joinf != i {
+        outfield(&out, line1, i, false)
+      }
+      for i in 0..<line2.count where F2.joinf != i {
+        outfield(&out, line2, i, false)
+      }
+    }
+    out.finish()
+  }
+
+  /// One line of output being put together
+  struct OutputLine {
+    var text = ""
+    var needsep = false
+
+    mutating func finish() {
+      try? FileDescriptor.standardOutput.writeAll(Array((text + "\n").utf8))
     }
   }
 
+  func outfield(_ out : inout OutputLine, _ line : Fields, _ fieldno : Int, _ out_empty : Bool) {
+    if out.needsep { out.text += separator }
+    out.needsep = true
+    if line.count <= fieldno || out_empty {
+      if let empty = options.empty {
+        out.text += empty
+      }
+    } else if line[fieldno].isEmpty {
+      if let empty = options.empty {
+        out.text += empty
+      }
+    } else {
+      out.text += line[fieldno]
+    }
+  }
 
   /// Convert an output list argument "2.1, 1.3, 2.4" into an array of output fields.
-  func fieldarg(_ option : String) throws(CmdErr) -> [(Int, Int)] {
+  func fieldarg(_ option : String) throws(CmdErr) -> [(fileno: Int, fieldno: Int)] {
     var fieldno : Int
     var filenum : Int
     var olist : [(fileno: Int, fieldno: Int)] = []
@@ -433,92 +446,4 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
 
     return olist
   }
-
-    /*
-     static void
-     obsolete(char **argv)
-     {
-     size_t len;
-     char **p, *ap, *t;
-
-     while ((ap = *++argv) != NULL) {
-     /* Return if "--". */
-     if (ap[0] == '-' && ap[1] == '-')
-     return;
-     /* skip if not an option */
-     if (ap[0] != '-')
-     continue;
-     switch (ap[1]) {
-     case 'a':
-     /*
-      * The original join allowed "-a", which meant the
-      * same as -a1 plus -a2.  POSIX 1003.2, Draft 11.2
-      * only specifies this as "-a 1" and "a -2", so we
-      * have to use another option flag, one that is
-      * unlikely to ever be used or accidentally entered
-      * on the command line.  (Well, we could reallocate
-      * the argv array, but that hardly seems worthwhile.)
-      */
-     if (ap[2] == '\0' && (argv[1] == NULL ||
-     (strcmp(argv[1], "1") != 0 &&
-     strcmp(argv[1], "2") != 0))) {
-     ap[1] = '\01';
-     warnx("-a option used without an argument; "
-     "reverting to historical behavior");
-     }
-     break;
-     case 'j':
-     /*
-      * The original join allowed "-j[12] arg" and "-j arg".
-      * Convert the former to "-[12] arg".  Don't convert
-      * the latter since getopt(3) can handle it.
-      */
-     switch(ap[2]) {
-     case '1':
-     if (ap[3] != '\0')
-     goto jbad;
-     ap[1] = '1';
-     ap[2] = '\0';
-     break;
-     case '2':
-     if (ap[3] != '\0')
-     goto jbad;
-     ap[1] = '2';
-     ap[2] = '\0';
-     break;
-     case '\0':
-     break;
-     default:
-     jbad:        errx(1, "illegal option -- %s", ap);
-     usage();
-     }
-     break;
-     case 'o':
-     /*
-      * The original join allowed "-o arg arg".
-      * Convert to "-o arg -o arg".
-      */
-     if (ap[2] != '\0')
-     break;
-     for (p = argv + 2; *p; ++p) {
-     if (p[0][0] == '0' || ((p[0][0] != '1' &&
-     p[0][0] != '2') || p[0][1] != '.'))
-     break;
-     len = strlen(*p);
-     if (len - 2 != strspn(*p + 2, "0123456789"))
-     break;
-     if ((t = malloc(len + 3)) == NULL)
-     err(1, NULL);
-     t[0] = '-';
-     t[1] = 'o';
-     memmove(t + 2, *p, len + 1);
-     *p = t;
-     }
-     argv = p - 1;
-     break;
-     }
-     }
-     }
-
-     */
-  }
+}

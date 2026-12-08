@@ -55,7 +55,16 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
     var name : String = "stdin"
     var fileHandle : FileDescriptor?
     var fp : AsyncCharacterReader.AsyncIterator?
+    /// Standard input, shared by every "-" among the files (each takes the next character in turn)
+    var shared : SharedInput?
     var eof = false
+  }
+
+  /// A reader of standard input that several files can take characters from
+  final class SharedInput {
+    var iterator : AsyncCharacterReader.AsyncIterator
+    init() { iterator = FileDescriptor.standardInput.characters.makeAsyncIterator() }
+    func next() async throws -> Character? { try await iterator.next() }
   }
 
   struct CommandOptions {
@@ -74,6 +83,7 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
 
     var av = CommandLine.arguments.dropFirst()
 
+    let stdinReader = SharedInput()
     var P = false
     var S = false
     var F = false
@@ -85,6 +95,7 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
         // processing file name
         if p == "-" {
           ip.fileHandle = FileDescriptor.standardInput
+          ip.shared = stdinReader
         } else {
           do {
             let fp = try FileDescriptor(forReading: p)
@@ -109,7 +120,9 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
           ip.eol = T ? options.args.last?.eol : "\n"
         }
 
-        ip.fp = ip.fileHandle!.characters.makeAsyncIterator()
+        if ip.shared == nil {
+          ip.fp = ip.fileHandle!.characters.makeAsyncIterator()
+        }
         options.args.append(ip)
         ip = FileOptions()
         continue
@@ -153,18 +166,20 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
           }
 
           guard v.allSatisfy( { k in "-.0123456789".contains(k) } ) else {
+            throw CmdErr(1, "invalid format string '\(v)'" )
+          }
 
-              throw CmdErr(1, "invalid format string '\(p)'" )
-            }
-
-          let j = p.split(separator: ".")
+          // "min", "min.max", ".max" or "min.": as in a C format, an empty precision means zero, and a
+          // format with more than one "." or a negative precision is not applied
+          let j = v.split(separator: ".", omittingEmptySubsequences: false)
           if j.count == 1 {
             ip.minLength = Int(j[0])
           } else if j.count == 2 {
-            ip.minLength = Int(j[0])
-            ip.maxLength = Int(j[1])
-          } else {
-            throw CmdErr(1, "invalid format string '\(p)'")
+            let maxValue = j[1].isEmpty ? 0 : Int(j[1])
+            if let maxValue, maxValue >= 0 {
+              ip.minLength = Int(j[0])
+              ip.maxLength = maxValue
+            }
           }
         default:
           throw CmdErr(1)
@@ -238,8 +253,10 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
   var nofinalnl = false
 
 
+  /// What an input contributes to a line once it has run out: its separator, and (with -P or -F) the
+  /// empty string formatted to its width.
   func pad(_ ip: FileOptions) -> String {
-    return ip.sepstring! + formatCString("", ip.minLength, ip.maxLength)
+    return ip.sepstring! + (ip.pad ? formatCString("", ip.minLength, ip.maxLength) : "")
   }
 
   //---------------------------------------------------------------------
@@ -254,14 +271,18 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
     while true {
       var c : Character?
       do {
-        c = try await ip.fp!.next()
+        if let shared = ip.shared {
+          c = try await shared.next()
+        } else {
+          c = try await ip.fp!.next()
+        }
       } catch {
         throw CmdErr(Int(EX_IOERR), "\(ip.name): \(error)")
       }
 
       if c == nil {
         ip.eof = true
-        try? ip.fileHandle?.close()
+        if ip.shared == nil { try? ip.fileHandle?.close() }
         return pad(ip)
       } else {
         if c == ip.eol {
@@ -280,39 +301,33 @@ usage: lam [ -f min.max ] [ -s sepstring ] [ -t c ] file ...
 
   }
   
-  /// reproduce the behavior of C formatting strings of form "%n.ms"
+  /// reproduce the behavior of C formatting strings of form "%n.ms".  As in C, widths are in bytes; a
+  /// string is only ever cut between characters, so the result stays valid text.
   func formatCString(_ input: String, _ minLength: Int?, _ maxLength: Int?) -> String {
-      
-      var result = input
+    var result = input
     var left = true
-    
-      // Truncate if the string exceeds maxLength
+
+    // Truncate if the string exceeds maxLength
     if let maxLength {
       let absMax = abs(maxLength)
       if maxLength < 0 { left = false }
-      if result.count > absMax {
-        result = String(result.prefix(absMax))
+      while result.utf8.count > absMax {
+        result.removeLast()
       }
     }
-    
+
     if let minLength {
       let absMin = abs(minLength)
       if minLength < 0 { left = false }
-      
+
       // Pad if the string is shorter than minLength
-      if result.count < absMin {
-        let paddingCount = absMin - result.count
-        let padding = String(repeating: " ", count: paddingCount)
-        
-        if left {
-          result = padding + result // Left padding
-        } else {
-          result = result + padding // Right padding
-        }
+      let size = result.utf8.count
+      if size < absMin {
+        let padding = String(repeating: " ", count: absMin - size)
+        result = left ? padding + result : result + padding
       }
-      
     }
-      return result
+    return result
   }
 
 }
