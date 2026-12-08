@@ -80,6 +80,9 @@ import CMigration
       default:
         throw CmdErr(1)
     }
+    if options.stop > 0 && options.start > options.stop {
+      throw CmdErr(1, "illegal start and stop columns")
+    }
     return options
   }
   

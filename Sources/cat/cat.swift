@@ -106,7 +106,10 @@ import CMigration
 
     let cooked = !options.flags.intersection([.bflag, .eflag, .nflag, .sflag, .tflag, .vflag]).isEmpty
 
-    for path in options.args {
+    // With no file arguments, cat copies standard input
+    let paths = options.args.isEmpty ? ["-"] : options.args
+
+    for path in paths {
       if path == "-" {
         filename = "stdin"
         let fh = FileDescriptor.standardInput
@@ -137,6 +140,7 @@ import CMigration
         }
       }
     }
+    if rval != 0 { throw CmdErr(rval) }
   }
 
   // Helper to write to stdout
@@ -168,7 +172,8 @@ import CMigration
 
         if options.flags.contains(.nflag) {
           if !options.flags.contains(.bflag) || current != "\n" {
-            writeToStdout("%6d\t".cFormat(line + 1))
+            let number = String(line + 1)
+            writeToStdout(String(repeating: " ", count: max(0, 6 - number.count)) + number + "\t")
             line += 1
           } else if options.flags.contains(.eflag) {
             writeToStdout("      \t")
@@ -194,7 +199,7 @@ import CMigration
             let ctrlChar = Character(Unicode.Scalar(current.asciiValue! | 0x40))
             writeToStdout(String(ctrlChar))
           } else if c == 127 {
-            writeToStdout("?")
+            writeToStdout("^?")
           } else {
             writeToStdout(String(current))
           }

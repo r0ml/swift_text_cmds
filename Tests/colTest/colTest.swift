@@ -43,4 +43,73 @@ import ShellTesting
     let i = try fileContents(inf)
     try await run(withStdin: i, output: outp, args: "-f")
   }
+
+  /// Each case is: arguments, input, and the output of the system col
+  @Test("Output matches the system col", arguments: [
+    ([], "abc\n", "abc\n"),
+    (["-b"], "a\u{8}b\n", "b\n"),
+    ([], "a\u{8}b\n", "a\u{8}b\n"),
+    (["-x"], "a\tb\n", "a       b\n"),
+    ([], "a        b\n", "a\t b\n"),
+    (["-h"], "a        b\n", "a\t b\n"),
+    (["-f"], "a\u{1b}9b\n", "a\u{1b}9\r b\n\u{1b}9"),
+    ([], "a\u{1b}8b\n", "ab\n"),
+    ([], "a\u{1b}7b\n", " b\na\n"),
+    (["-p"], "a\u{1b}7b\n", " b\na\n"),
+    (["-l", "5"], "1\n2\n3\n4\n5\n6\n7\n8\n", "1\n2\n3\n4\n5\n6\n7\n8\n"),
+    ([], "line1\rline2\n", "l\u{8}li\u{8}in\u{8}ne\u{8}e1\u{8}2\n"),
+    ([], "a\u{b}b\n", " b\na\n"),
+    ([], "a\u{1b}8\n", "a\n"),
+    (["-b"], "x\u{8}y\n", "y\n"),
+    ([], "a\n\n\nb\n", "a\n\n\nb\n"),
+    ([], "\u{1b}7a\u{1b}8b\n", "ab\n"),
+    ([], "a\tb\tc\n", "a\tb\tc\n"),
+    (["-h"], "a\tb\n", "a\tb\n"),
+    ([], "é\n", "é\n"),
+    ([], "a\u{e}b\u{f}c\n", "a\u{e}b\u{f}c\n"),
+    ([], "no newline", "no newline\n"),
+    ([], "", "\n"),
+    ([], "a\u{1b}9b\n", "a\n b\n"),
+    (["-f"], "a\u{1b}8b\n", " b\u{1b}9\ra\n"),
+    ([], "x\u{1b}7\u{1b}7y\u{1b}8\u{1b}8z\n", "  z\n y\n\nx\n"),
+    ([], "abc\u{8}\u{8}\u{8}xyz\n", "a\u{8}xb\u{8}yc\u{8}z\n"),
+    ([], "a  b\n", "a  b\n"),
+    ([], "a\u{7}b\n", "ab\n"),
+    ([], "\t\t", "\n"),
+    ([], "\rba9a\t\ta\u{1b}\r", "ba9a\t\ta\n"),
+    ([], "\r\ta\n\u{f}8\na\t \r89", "\ta\n8\na\u{8}89\n"),
+    (["-h"], "9 \n\t8\t", "9\n\t8\n"),
+    ([], "\n\r\u{1b}", "\n"),
+    (["-f"], " 8aa\u{1b}\u{8}\u{e}\naa89b\u{1b}b\u{e}\n\u{8} ", " 8aa\u{1b}9\r\u{e}aa89b\u{f}\n\u{1b}9"),
+    (["-x"], "9\u{1b}b", "9\n"),
+    (["-x"], "98\t7 ", "98      7\n"),
+    (["-h"], "97\u{1b}9\u{8}\u{e}8\u{1b}\u{8}ba\n8", "97\u{e}ba\n88\u{f}\n"),
+    (["-h"], "\ta\u{f}\n\t\u{f} \u{f}a9b\u{1b}b97", "\ta\n\t a9b97\n"),
+    ([], "7897\u{f}\u{8}\u{1b}\u{8}9\tb\u{e}\u{f}", "7897\u{8}9\tb\n"),
+    (["-b"], " 7\u{e}79\u{e}\u{1b}\u{1b}8\u{e}b\u{f}\t\u{1b}77", "\t7\n 7\u{e}798b\u{f}\n"),
+    (["-f"], "a7a7\r7\u{f}8b\u{1b}b\u{e} ", "a\u{8}77\u{8}8a\u{8}b7\n"),
+    (["-h"], "\u{8}\r\u{1b}7\u{8}", "\n"),
+    (["-b"], "\ta9\n\u{8}", "\ta9\n"),
+    (["-b"], "\u{e}b\n\rb", "\u{e}b\nb\u{f}\n"),
+    (["-f"], "78\u{1b} \t b\t  \n9b8a 9\u{1b}b\u{f}", "78\t b\n9b8a 9\n"),
+    (["-b"], "\u{8}a9\u{e}a\t \r\u{1b}\u{8}\u{e}\u{8}\r\t8 b7\u{f}a", "a9\u{e}a\t8 b7\u{f}a\n"),
+    (["-b"], "\t\u{e} b\u{f}\u{8}\n\u{1b}ba\u{8}98", "\t \u{e}b\n\u{f}98\n"),
+    (["-h"], " 7b\r7\u{1b}9\t\u{e}b\u{f}\r8ab8b\u{e}\t", "77b\n8ab8b\t\u{e}b\u{f}\n"),
+    (["-f"], "b9\u{1b}\u{f}9b789\u{f}a\r \r\u{1b} \u{1b}78", "8\nb99b789a\n"),
+    ([], "\u{e}\u{8}b\u{f}\t\r\u{e}\u{1b}\n\u{f}\ta7b\u{f}\u{e}\u{1b} \t", "\u{e}b\t\u{f}a7b\n"),
+    ([], "\n\u{f}78\u{8}\n\n89\u{e}8\u{e}8\t9\n\u{f}", "\n78\n\n89\u{e}88\t9\u{f}\n"),
+    ([], "7\nb\u{f}b9 7", "7\nbb9 7\n"),
+    (["-h"], "\u{f}\u{f}\t\u{1b}\r\u{e}\n\r\u{f} \u{8} 98\u{8}\n7\u{f}\u{e} ", "\n 98\n7\n"),
+  ] as [([String], String, String)]) func matches_system(_ args : [String], _ input : String, _ expected : String) async throws {
+    try await run(withStdin: input, output: expected, args: args)
+  }
+
+  /// Each case is: arguments, input, and the exit status of the system col
+  @Test("Invalid usage is rejected as the system col does", arguments: [
+    (["-z"], "a\n", 1),
+    (["-l"], "a\n", 1),
+    (["-l", "x"], "a\n", 1),
+  ] as [([String], String, Int)]) func rejected(_ args : [String], _ input : String, _ status : Int) async throws {
+    try await run(withStdin: input, status: status, error: /./, args: args)
+  }
 }

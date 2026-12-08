@@ -48,6 +48,9 @@ import CMigration
 
   var options : CommandOptions!
 
+  /// Nonzero once any input could not be read
+  var rval = 0
+
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
     let supportedFlags = "at:"
@@ -73,6 +76,7 @@ import CMigration
         try await tabify(FileDescriptor.standardInput, "stdin")
       } catch {
         warn("stdin")
+        rval = 1
       }
     } else {
       for filename in options.args {
@@ -82,9 +86,11 @@ import CMigration
           try await tabify(fh, filename)
         } catch {
           warn(filename)
+          rval = 1
         }
       }
     }
+    if rval != 0 { throw CmdErr(rval) }
   }
   
   
@@ -111,6 +117,7 @@ import CMigration
           dcol = 0
           ocol = 0
           doneline = false
+          continue
         }
         
         
@@ -200,6 +207,7 @@ import CMigration
     } catch {
 //    if (ferror(stdin)) {
       warn(curfile)
+      rval = 1
     }
   }
   

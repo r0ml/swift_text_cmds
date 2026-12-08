@@ -58,8 +58,8 @@ extension bintrans {
 //      let u = URL(filePath: outp)
       do {
         
-        // FIXME: does it work both ways?
-        let xoutfp = try FileDescriptor.open(outp, .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+        let xoutfp = try FileDescriptor.open(outp, .writeOnly, options: [.create, .truncate],
+                                             permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
         outfp = xoutfp
       } catch(let e) {
         throw CmdErr(1, "\(outp): Permission denied (\(e))")
@@ -131,11 +131,13 @@ extension bintrans {
     var fh = FileDescriptor.standardInput
     var mode : FilePermissions = [.ownerReadWrite, .groupRead, .otherRead]
     var name : String = "stdin"
+    var inputName : String = "stdin"
     var d = Decoder(options: options)
     switch options.args.count {
-      case 2:      // optional first argument is input file
+      case 2:      // optional first argument is input file; the second is the name to decode to
         do {
-          name = options.args[0]
+          inputName = options.args[0]
+          name = options.args[1]
           fh = try FileDescriptor(forReading: options.args[0])
         } catch(let e) {
           throw CmdErr(1, "opening input file \(options.args[0]): \(e)")
@@ -147,7 +149,7 @@ extension bintrans {
         if let sb = try? fh.stat() {
 
           //        let RWX = S_IRWXU|S_IRWXG|S_IRWXO
-          mode = sb.permissions
+          mode = FilePermissions(rawValue: sb.permissions.rawValue & 0o777)
         }
 
       case 1:
@@ -160,14 +162,15 @@ extension bintrans {
     }
     
     d.inHandle = fh
-    d.inFile = name
+    d.inFile = inputName
     
     var ofh = FileDescriptor.standardOutput
     
     if let oof = options.outFile {
       d.outFile = oof
       do {
-        ofh = try FileDescriptor(forWriting: oof)
+        ofh = try FileDescriptor.open(oof, .writeOnly, options: [.create, .truncate],
+                                      permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
       } catch(let e) {
         throw CmdErr(1, "unable to open \(oof) for output: \(e)")
       }
@@ -299,7 +302,7 @@ extension bintrans {
       throw CmdErr(1, "read error: \(e)")
     }
     if (!d.options.raw) {
-      print("\(ENC(0))\nend")
+      d.outHandle.write("\(ENC(0))\nend\n")
     }
   }
   

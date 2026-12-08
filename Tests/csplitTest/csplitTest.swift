@@ -81,4 +81,117 @@ six
       #expect(bb == "cherry\ndate\n")
     }
   }
+
+  let sample = "one\ntwo\nthree\nfour\nfive\nsix\n"
+
+  /// Runs csplit in a fresh directory holding the sample input, and removes the directory afterward.
+  func inDirectory(_ name : String, _ args : [Arguable], status : Int = 0, error : Matchable? = nil,
+                   output : Matchable? = nil,
+                   _ check : @escaping (FilePath) throws -> Void) async throws {
+    let cd = try self.tmpdir(name)
+    defer { rm(cd) }
+    _ = try tmpfile("\(name)/sample.txt", sample)
+    try await run(status: status, output: output, error: error, args: args, cd: cd) { _ in
+      try check(cd)
+    }
+  }
+
+  @Test("Splitting at a line number") func line_number() async throws {
+    try await inDirectory("cs_line", ["sample.txt", "3"], output: "8\n20\n") { cd in
+      let got1 = try cd.appending("xx00").readAsString()
+      #expect(got1 == "one\ntwo\n")
+      let got2 = try cd.appending("xx01").readAsString()
+      #expect(got2 == "three\nfour\nfive\nsix\n")
+    }
+  }
+
+  @Test("-f chooses the prefix and -n the number of digits") func prefix_and_digits() async throws {
+    try await inDirectory("cs_prefix", ["-f", "part-", "-n", "3", "sample.txt", "2", "4"], output: "4\n10\n14\n") { cd in
+      let got3 = try cd.appending("part-000").readAsString()
+      #expect(got3 == "one\n")
+      let got4 = try cd.appending("part-001").readAsString()
+      #expect(got4 == "two\nthree\n")
+      let got5 = try cd.appending("part-002").readAsString()
+      #expect(got5 == "four\nfive\nsix\n")
+      #expect(!cd.appending("xx00").exists)
+    }
+  }
+
+  @Test("-n 1 uses a single digit in the file names") func one_digit() async throws {
+    try await inDirectory("cs_digit", ["-n", "1", "sample.txt", "2", "3", "4", "5", "6"], output: Optional<String>.none) { cd in
+      for i in 0...5 { #expect(cd.appending("xx\(i)").exists) }
+      #expect(!cd.appending("xx00").exists)
+    }
+  }
+
+  @Test("-s suppresses the byte counts") func silent() async throws {
+    try await inDirectory("cs_silent", ["-s", "sample.txt", "3"], output: "") { cd in
+      #expect(cd.appending("xx01").exists)
+    }
+  }
+
+  @Test("/regexp/ splits before the matching line") func regexp() async throws {
+    try await inDirectory("cs_re", ["sample.txt", "/four/"], output: "14\n14\n") { cd in
+      let got6 = try cd.appending("xx00").readAsString()
+      #expect(got6 == "one\ntwo\nthree\n")
+      let got7 = try cd.appending("xx01").readAsString()
+      #expect(got7 == "four\nfive\nsix\n")
+    }
+  }
+
+  @Test("%regexp% skips to the matching line without writing the lines before it") func skip_regexp() async throws {
+    try await inDirectory("cs_skip", ["sample.txt", "/three/", "%five%"], output: "8\n9\n") { cd in
+      let got8 = try cd.appending("xx00").readAsString()
+      #expect(got8 == "one\ntwo\n")
+      let got9 = try cd.appending("xx01").readAsString()
+      #expect(got9 == "five\nsix\n")
+      #expect(!cd.appending("xx02").exists)
+    }
+  }
+
+  @Test("A repeat count splits at each further match") func repeat_count() async throws {
+    try await inDirectory("cs_repeat", ["sample.txt", "/e/", "{1}"], output: "8\n11\n9\n") { cd in
+      let got0 = try cd.appending("xx00").readAsString()
+      #expect(got0 == "one\ntwo\n")
+      let got1 = try cd.appending("xx01").readAsString()
+      #expect(got1 == "three\nfour\n")
+      let got2 = try cd.appending("xx02").readAsString()
+      #expect(got2 == "five\nsix\n")
+    }
+  }
+
+  @Test("A repeat count larger than the matches is an error and removes the files") func repeat_too_many() async throws {
+    try await inDirectory("cs_repeat2", ["sample.txt", "/e/", "{2}"], status: 1, error: /no match/) { cd in
+      #expect(!cd.appending("xx00").exists)
+    }
+  }
+
+  @Test("A line number beyond the end removes the files it made") func out_of_range_cleans_up() async throws {
+    try await inDirectory("cs_range", ["sample.txt", "3", "9"], status: 1, error: /out of range/) { cd in
+      #expect(!cd.appending("xx00").exists)
+      #expect(!cd.appending("xx01").exists)
+    }
+  }
+
+  @Test("-k keeps the files when there is an error") func keep_on_error() async throws {
+    try await inDirectory("cs_keep", ["-k", "sample.txt", "3", "9"], status: 1, error: /out of range/) { cd in
+      let got10 = try cd.appending("xx00").readAsString()
+      #expect(got10 == "one\ntwo\n")
+      #expect(cd.appending("xx01").exists)
+    }
+  }
+
+  @Test("A pattern that does not match removes the files it made") func no_match_cleans_up() async throws {
+    try await inDirectory("cs_nomatch", ["sample.txt", "2", "/nomatch/"], status: 1, error: /no match/) { cd in
+      #expect(!cd.appending("xx00").exists)
+    }
+  }
+
+  @Test("Without arguments csplit prints the usage message") func usage() async throws {
+    try await run(status: 1, error: /usage:/, args: [String]())
+  }
+
+  @Test("A missing input file is reported") func missing_input() async throws {
+    try await run(status: 1, error: /nosuch/, args: "/nonexistent/nosuch", "2")
+  }
 }

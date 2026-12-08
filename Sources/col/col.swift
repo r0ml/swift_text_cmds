@@ -46,8 +46,8 @@ import CMigration
   let NL: Character = "\n"      // Newline
   let CR: Character = "\r"      // Carriage Return
   let ESC: Character = "\u{1B}" // Escape
-  let SI: Character = "\u{17}"  // Shift In
-  let SO: Character = "\u{16}"  // Shift Out
+  let SI: Character = "\u{0f}"  // Shift In
+  let SO: Character = "\u{0e}"  // Shift Out
   let VT: Character = "\u{0B}"  // Vertical Tab
   let BEL: Character = "\u{07}" // Bell
   let RLF: Character = "7"      // ESC-7 reverse line feed
@@ -149,6 +149,7 @@ import CMigration
     var nflushd_lines = 0
     var max_line = 0
     var extra_lines = 0
+    var extraLinesFlushed = false
     var warned = false
 
     var chfd = options.inf.characters.makeAsyncIterator()
@@ -175,10 +176,23 @@ import CMigration
                   case TAB, FHLF:
                     cur_line += 1
                     if cur_line > max_line { max_line = cur_line }
+                  case "\r\n":
+                    // the escape takes the carriage return; the newline is still a newline
+                    cur_line += 2
+                    if cur_line > max_line { max_line = cur_line }
+                    cur_col = 0
                   default:
                     continue
                 }
               }
+              continue
+            case "\r\n":
+              // Swift reads a carriage return followed by a newline as a single character
+              cur_line += 2
+              if cur_line > max_line {
+                max_line = cur_line
+              }
+              cur_col = 0
               continue
             case NL:
               cur_line += 2
@@ -302,7 +316,7 @@ import CMigration
        * after we flush the extra lines.
        */
       flush_lines(&lines, extra_lines);
-      this_line = 0 // or startIndex?
+      extraLinesFlushed = true
     }
 
     /* goto the last line that had a character on it */
@@ -310,7 +324,8 @@ import CMigration
       this_line += 1
     }
  */
-    this_line = lines.endIndex - 1
+    // Once the extra lines have been flushed, the line numbers start again from the first one left
+    this_line = extraLinesFlushed ? lines.count - 1 : lines.endIndex - 1
     flush_lines(&lines, this_line - nflushd_lines + 1)
 
     // make sure we leave things in a sane state

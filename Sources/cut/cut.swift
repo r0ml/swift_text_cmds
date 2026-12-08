@@ -34,7 +34,6 @@
  */
 
 import CMigration
-import Darwin
 
 @main final class cut : ShellCommand {
 
@@ -114,7 +113,7 @@ usage: cut -b list [-n] [file ...]
       options.fcn = f_cut
     }
     else if (options.cflag) {
-      options.fcn = Darwin.___mb_cur_max() > 1 ? c_cut : b_cut
+      options.fcn = c_cut
     }
     else if (options.bflag) {
 //      options.fcn = nflag /* && MB_CUR_MAX > 1 */ ? b_n_cut : b_cut

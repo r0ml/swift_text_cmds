@@ -157,6 +157,14 @@ o=
     #expect( oo == sampoutb20+"\n")
   }
 
+  @Test("-o replaces the whole contents of an existing, longer output file") func output_truncates() async throws {
+    let t = try tmpfile("inFile", "hello\n")
+    let j = try tmpfile("outfile", String(repeating: "stale data that is longer than the output\n", count: 3))
+    defer { rm(t, j) }
+    try await run(args: "base64", "-i", t, "-o", j)
+    #expect(try j.readAsString() == "aGVsbG8K\n")
+  }
+
 @Test("check that we don't break the output when decoding") func decode_break() async throws {
     let t = try tmpfile("inFile", sampout+"\n")
   defer { rm(t) }

@@ -77,14 +77,16 @@ import CMigration
   }
   
   func runCommand() async throws(CmdErr) {
-    var fp1 : FileDescriptor
-    var fp2 : FileDescriptor
-    do {
-      fp1 = try FileDescriptor(forReading: options.args[0])
-      fp2 = try FileDescriptor(forReading: options.args[1])
-    } catch {
-      throw CmdErr(1, "unable to read input files: \(error)")
+    func open(_ name : String) throws(CmdErr) -> FileDescriptor {
+      if name == "-" { return FileDescriptor.standardInput }
+      do {
+        return try FileDescriptor(forReading: name)
+      } catch {
+        throw CmdErr(1, "\(name): \(error)")
+      }
     }
+    let fp1 = try open(options.args[0])
+    let fp2 = try open(options.args[1])
 
     /* for each column printed, add another tab offset */
    let col1 = options.flag1 ? "" : nil
@@ -116,6 +118,10 @@ import CMigration
         }
       }
       
+      if line1 == nil && line2 == nil {
+        break
+      }
+
       if line1 == nil {
         if let line2 {
           try await show(fpi2, options.args[1], col2, line2)

@@ -105,7 +105,9 @@ import CMigration
         }
       }
     }
-    let list = data.split(separator: "\n").map { l in l.trimmingPrefix(while:  {c in c.isWhitespace} ) }
+    // Lines that are blank (or only whitespace) are skipped; the others are kept as they are
+    let list = data.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" })
+      .filter { l in !l.allSatisfy { $0.isWhitespace } }
     if list.count == 0 {
       throw CmdErr(eval, "")
     }
@@ -129,8 +131,10 @@ import CMigration
   }
   
  
+  /// `n` rounded up to the next multiple of `m`
   func roundup( _ n : Int, _ m : Int) -> Int {
-    return m * ( n + m - 1 ) / m  }
+    return (n + m - 1) / m * m
+  }
   
 /*  func c_columnate(list: [Substring], termwidth: Int) {
     let maxlength = roundup(1 + list.reduce( 0, { max($0, $1.wcwidth()) }), TAB )
@@ -193,14 +197,12 @@ import CMigration
     }
     // Print the table
     for t in tbl {
-      for x in 0..<t.count - 1 {
+      for x in 0..<max(0, t.count - 1) {
         let c = t[x]
         let paddedValue = c + String(repeating: " ", count: lens[x] - c.wcwidth() + 2)
         print(paddedValue, terminator: "")
       }
-      if let lastColumn = t.last {
-        print(lastColumn)
-      }
+      print(t.last ?? "")
     }
     
   }

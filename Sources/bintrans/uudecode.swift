@@ -42,6 +42,8 @@ struct Decoder {
   var outFile : String = "stdout"
   var inHandle = FileDescriptor.standardInput
   var outHandle = FileDescriptor.standardOutput
+  /// Nonzero once decoding the current input has failed
+  var status : Int32 = 0
   var options : bintrans.CommandOptions
 
 }
@@ -163,13 +165,15 @@ extension bintrans {
     var rval : Int32 = 0
     if options.args.isEmpty {
       try await decode(&d)
+      rval = d.status
     } else {
       for inFile in options.args {
         do {
-          if let di = d.options.inFile { d.inFile = di }
-          d.inHandle = try FileDescriptor(forReading: d.inFile)
           d.inFile = inFile
+          d.inHandle = try FileDescriptor(forReading: inFile)
+          d.status = 0
           try await decode(&d)
+          rval |= d.status
           try d.inHandle.close()
         } catch(let e) {
           warn(inFile)
@@ -278,6 +282,7 @@ extension bintrans {
     
     var state = readState.header
     var leftover = ""
+    var foundHeader = false
     do {
       for try await buf in d.inHandle.bytes.lines {
         //      if (fgets(buf, sizeof(buf), infp) == NULL) {
@@ -288,6 +293,13 @@ extension bintrans {
             let m = try doDecodeHeader(buf, &d)
             if m == 2 {
               state = .body
+              foundHeader = true
+            } else if m == 3 {
+              return
+            } else if m == 1 {
+              // the header was found, but the output could not be set up: give up on this input
+              d.status = 1
+              return
             }
           case .body:
             let k = try doDecodeBody(buf, d, &leftover)
@@ -298,6 +310,10 @@ extension bintrans {
             doDecodeFooter(buf, d)
             state = .header
         }
+      }
+      if !foundHeader {
+        warnx("\(d.inFile): missing or bad \"begin\" line")
+        d.status = 1
       }
     } catch(let e){
       throw CmdErr(1, "read error: \(d.inFile): \(e)")
@@ -390,7 +406,7 @@ extension bintrans {
 //      if (Darwin.lstat(d.outFile, &st) == 0) {
         if d.options.iflag && st.type != .fifo {
           warnc(Errno.fileExists.rawValue, "\(d.inFile): \(d.outFile)")
-          return 0
+          return 3  // a header was found, but the file is not to be overwritten
         }
         switch st.type {
           case .regular:

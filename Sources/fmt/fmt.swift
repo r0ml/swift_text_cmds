@@ -192,6 +192,7 @@ let EX_USAGE = 64
     let supportedFlags = "0123456789cd:l:mnpst:w:"
     let go = BSDGetopt(supportedFlags)
     
+    var widthDigits = ""
     thewhile: while let (k, v) = try go.getopt() {
       switch k {
         case "-":
@@ -233,16 +234,18 @@ let EX_USAGE = 64
             throw CmdErr(Int(EX_USAGE), "Error: -w requires an argument")
           }
         case "0"..."9":
-          if options.goalLength == 0 {
-            let numberString = String(k)
-            options.goalLength = try getPositive(numberString, errMess: "width must be nonzero")
-            options.maxLength = options.goalLength
-          }
+          // -width: adjacent digits form a single number
+          widthDigits.append(k)
         case "h": fallthrough
         default: throw CmdErr(1)
       }
     }
     
+    if !widthDigits.isEmpty && options.goalLength == 0 {
+      options.goalLength = try getPositive(widthDigits, errMess: "width must be nonzero")
+      options.maxLength = options.goalLength
+    }
+
     options.args = go.remaining
     
     
@@ -258,7 +261,7 @@ let EX_USAGE = 64
       } catch {
         
       }
-      if options.maxLength < options.goalLength {
+      if options.maxLength != 0 && options.maxLength < options.goalLength {
         throw CmdErr(Int(EX_USAGE), "Error: max length must be >= goal length")
       }
     }
@@ -330,7 +333,7 @@ let EX_USAGE = 64
     if let result = Int(s), result > 0 {
       return result
     } else {
-      throw CmdErr(1, errMess)
+      throw CmdErr(EX_USAGE, errMess)
     }
   }
   
@@ -339,7 +342,7 @@ let EX_USAGE = 64
     if let result = Int(s), result >= 0 {
       return result
     } else {
-      throw CmdErr(1, errMess)
+      throw CmdErr(EX_USAGE, errMess)
     }
   }
   
@@ -352,6 +355,40 @@ let EX_USAGE = 64
     return line.contains( pattern ) 
   }
   
+  /// Replaces each tab in a line by the spaces that reach the next tab stop.
+  func expandTabs(_ line: String) -> String {
+    guard line.contains("\t") else { return line }
+    var result = ""
+    var column = 0
+    for ch in line {
+      if ch == "\t" {
+        let n = options.tabWidth - column % options.tabWidth
+        result += String(repeating: " ", count: n)
+        column += n
+      } else {
+        result.append(ch)
+        column += max(0, ch.wcwidth)
+      }
+    }
+    return result
+  }
+
+  /// Splits a line (whose leading blanks have been removed) into its words, each with the number
+  /// of blanks that follow it.  The last word has none: the end of the line stands in for them.
+  func splitWords(_ body: Substring) -> [(word: String, spaces: Int)] {
+    var words : [(word: String, spaces: Int)] = []
+    var i = body.startIndex
+    while i < body.endIndex {
+      let start = i
+      while i < body.endIndex && body[i] != " " { i = body.index(after: i) }
+      let word = String(body[start..<i])
+      var blanks = 0
+      while i < body.endIndex && body[i] == " " { blanks += 1; i = body.index(after: i) }
+      words.append((word, i < body.endIndex ? blanks : 0))
+    }
+    return words
+  }
+
   /// Calculates the length of indentation (number of leading spaces) in a line.
   func indentLength(_ line: String) -> Int {
     return line.prefix { $0 == " " }.count
@@ -389,12 +426,16 @@ let EX_USAGE = 64
   }
   
   /// Outputs a single word or adds it to the buffer.
+  ///
+  /// The word goes on the current line if the line is still empty, if it fits within the goal length,
+  /// or if it fits within the maximum length and ends nearer the goal than the line does without it.
+  /// Otherwise the current line is written out and the word starts a new one.
   func outputWord(indent0: Int, indent1: Int, word: String, spaces: Int) {
     let indent = outputInParagraph ? indent1 : indent0
     let width = word.wcwidth()
     let newX = x + pendingSpaces + width
-    
-    // Determine the number of spaces to add
+
+    // Determine the number of spaces to add after the word
     var actualSpaces = spaces
     if options.coalesceSpaces || spaces == 0 {
       if let lastChar = word.last, options.sentenceEnders.contains(lastChar) {
@@ -403,46 +444,26 @@ let EX_USAGE = 64
         actualSpaces = 1
       }
     }
-    
-    if newX <= options.goalLength {
-      // Add spaces and word to the buffer
+
+    if x0 == 0 || newX <= options.goalLength
+        || (newX <= options.maxLength && (newX - options.goalLength) <= (options.goalLength - x)) {
+      // Add the spaces and the word to the current line
       outputBuffer += String(repeating: " ", count: pendingSpaces)
       outputBuffer += word
-      x += pendingSpaces + width
+      x = newX
+      if x0 == 0 { x0 = x }
       pendingSpaces = actualSpaces
     } else {
-      // Output the current buffer
+      // Write out the current line, and start a new one with this word
       if indent > 0 {
         outputIndent(nSpaces: indent)
       }
-      print(outputBuffer, terminator: "")
-      if x0 == 0 || (newX <= options.maxLength && (newX - options.goalLength) <= (options.goalLength - x)) {
-        // Add spaces before the word
-        print(String(repeating: " ", count: pendingSpaces), terminator: "")
-        // Add the word to the buffer
-        outputBuffer = word
-        x = indent1 + width
-        pendingSpaces = actualSpaces
-      } else {
-        // If the word itself exceeds maxLength, print it on a new line
-        if indent + width > options.maxLength {
-          print()
-          if indent > 0 {
-            outputIndent(nSpaces: indent)
-          }
-          print(word, terminator: "")
-          x = indent1
-          pendingSpaces = 0
-          outputBuffer = ""
-        } else {
-          // Start a new buffer with the word
-          outputBuffer = word
-          x = indent1 + width
-          pendingSpaces = actualSpaces
-        }
-      }
-      print()
+      print(outputBuffer)
       outputInParagraph = true
+      outputBuffer = word
+      x = indent1 + width
+      x0 = x
+      pendingSpaces = actualSpaces
     }
   }
   
@@ -609,7 +630,8 @@ let EX_USAGE = 64
     
     do {
       //    let buffer = StreamReader(stream: stream)
-      for try await line in stream.bytes.lines {
+      for try await rawLine in stream.bytes.lines {
+        let line = expandTabs(rawLine)
         let np = indentLength(line)
         var headerType: HdrType = .nonHeader
         
@@ -655,10 +677,7 @@ let EX_USAGE = 64
         prevHeaderType = headerType
         
         // Process the words in the line
-        let words = line.split(separator: " ", omittingEmptySubsequences: false)
-        for (index, wordSlice) in words.enumerated() {
-          let word = String(wordSlice)
-          let spaces = (index < words.count - 1) ? 1 : 0
+        for (word, spaces) in splitWords(line.dropFirst(np)) {
           outputWord(indent0: firstIndent, indent1: lastIndent, word: word, spaces: spaces)
         }
         paraLineNumber += 1

@@ -57,13 +57,20 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
     let go = BSDGetopt(supportedFlags)
     
     
+    var digits = ""
     while let (k, v) = try go.getopt() {
       switch k {
         case "t":
           try getstops(cp: v, &options)
+        case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+          // -N is a shorthand for -t N; adjacent digits form a single number
+          digits.append(k)
         case "?": fallthrough
         default: throw CmdErr(1)
       }
+    }
+    if !digits.isEmpty {
+      try getstops(cp: digits, &options)
     }
     options.args = go.remaining
     return options
@@ -191,11 +198,12 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
               }
             } else if options.nstops == 1 {
               // Single tab stop
+              // always at least one space, up to the next multiple of the tab stop
               let tabStop = options.tabstops[0]
-              while ((column - 1) % tabStop) != (tabStop - 1) {
+              repeat {
                 print(" ", terminator: "")
                 column += 1
-              }
+              } while column % tabStop != 0
             } else {
               // Multiple tab stops
               var n: Int = 0

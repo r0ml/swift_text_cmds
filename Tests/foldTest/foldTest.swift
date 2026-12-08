@@ -53,7 +53,64 @@ import ShellTesting
     try await run(output: "")
   }
 
+  /// Each case is: arguments, input, and the output of the system fold
+  @Test("Output matches the system fold", arguments: [
+    ([], "short\n", "short\n"),
+    (["-w", "5"], "abcdefghij\n", "abcde\nfghij\n"),
+    (["-w", "5"], "abc defghij klm\n", "abc d\nefghi\nj klm\n"),
+    (["-s", "-w", "8"], "hello world foo bar\n", "hello \nworld \nfoo bar\n"),
+    (["-b", "-w", "4"], "abcdefgh\n", "abcd\nefgh\n"),
+    (["-w", "1"], "abc\n", "a\nb\nc\n"),
+    (["-w", "10"], "a\tb\tc\n", "a\tb\n\tc\n"),
+    (["-b", "-w", "10"], "a\tb\tc\n", "a\tb\tc\n"),
+    (["-w", "5"], "ab\u{8}cdefg\n", "ab\u{8}cdef\ng\n"),
+    (["-w", "5"], "ab\rcdefg\n", "ab\rcdefg\n"),
+    (["-5"], "abcdefghij\n", "abcde\nfghij\n"),
+    (["-s", "-w", "10"], "averyveryverylongword short\n", "averyveryv\nerylongwor\nd short\n"),
+    (["-w", "5"], "日本語日本語\n", "日本\n語日\n本語\n"),
+    (["-w", "6"], "日本語日本語\n", "日本語\n日本語\n"),
+    (["-w", "5"], "no newline at end", "no ne\nwline\n at e\nnd"),
+    (["-w", "3"], "\n\n", "\n\n"),
+    ([], "", ""),
+    (["-s", "-w", "5"], "a b c d e f g\n", "a b \nc d \ne f g\n"),
+    (["-w", "80"], "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxx\n"),
+    (["-w", "5"], "abc\tdef\n", "abc\n\t\ndef\n"),
+    (["-s", "-w", "12"], "word\tword\tword\n", "word\t\nword\tword\n"),
+    (["-w", "5"], "hé llo\n", "hé ll\no\n"),
+    (["-s", "-w", "1"], "ééc é bé\t ba日é ", "é\né\nc\n \né\n \nb\né\n\t\n \nb\na\n日\né\n "),
+    (["-s", "-w", "1"], "aé\nécc\téabé\t日b\t\nc\tab", "a\né\né\nc\nc\n\t\né\na\nb\né\n\t\n日\nb\n\t\nc\n\t\na\nb"),
+    (["-s", "-w", "7"], "日日bc\t\nb\t\na日b cbaaéé céc", "日日bc\n\t\nb\n\t\na日b \ncbaaéé \ncéc"),
+    (["-s", "-w", "7"], "ba cé\ta\n\t日bbbcca\n\né", "ba \ncé\t\na\n\n\t\n日bbbcc\na\n\né"),
+    (["-b", "-w", "6"], "c c日éb日abba\tc日\t日é\t b céb", "c c日\néb日\nabba\tc\n日\t\n日é\t\n b cé\nb"),
+    (["-s", "-w", "7"], "aa \t\n b\n", "aa \n\t\n b\n"),
+    (["-w", "7"], "bé\n", "bé\n"),
+    (["-b", "-w", "6"], "日aéa日日abbbb\t日\n日éééba\tbéacbéé", "日aé\na日\n日abb\nbb\t日\n日é\nééba\n\tbéac\nbéé"),
+    (["-w", "3"], "\nééc\n日\tc日cc日c\nc  é\nab\t bé", "\nééc\n日\n\t\nc日\ncc\n日c\nc  \né\nab\n\t\n bé"),
+    (["-b", "-w", "6"], "\t\n", "\t\n"),
+    (["-w", "3"], "\nbccé\t aéa c\t\n 日cb日日 ", "\nbcc\né\n\t\n aé\na c\n\t\n 日\ncb\n日\n日 "),
+    (["-w", "7"], "bcc日b\t\n\ta\nbaé\n日\téacb日", "bcc日b\n\t\n\n\t\na\nbaé\n日\n\t\néacb日"),
+    (["-w", "3"], " \t\t日c\t \téc", " \n\t\n\t\n日c\n\t\n \n\t\néc"),
+    (["-b", "-w", "6"], "é日日", "é日\n日"),
+    (["-s", "-w", "7"], "c日a\t", "c日a\n\t"),
+    (["-s", "-w", "7"], "\ncébéb\tc日a日日 ccc c\n \n\ncc", "\ncébéb\n\t\nc日a日\n日 ccc \nc\n \n\ncc"),
+    (["-w", "7"], "日 c日abc\n\nb\ncbé", "日 c日a\nbc\n\nb\ncbé"),
+    (["-s", "-w", "1"], "\n日é日", "\n\n日\né\n日"),
+    (["-s", "-w", "1"], "b日c\n\t\tb 日 \n", "b\n日\nc\n\n\t\n\t\nb\n \n日\n \n"),
+    (["-b", "-w", "6"], "c\t", "c\t"),
+    (["-b", "-w", "6"], "é日ac日ab\t\t", "é日a\nc日ab\n\t\t"),
+    (["-w", "7"], "a日é日\t日\t\n\té\t\t\taaca 日日", "a日é日\n\t\n日\n\t\n\n\t\né\n\t\n\t\n\t\naaca 日\n日"),
+    (["-s", "-w", "7"], "ba日ébca\n b\né 日é\t日\n \t", "ba日ébc\na\n b\né \n日é\t\n日\n \n\t"),
+    (["-w", "3"], "cccaaa\t\t", "ccc\naaa\n\t\n\t"),
+    (["-s", "-w", "7"], "\néé\nc\n\né", "\néé\nc\n\né"),
+  ] as [([String], String, String)]) func matches_system(_ args : [String], _ input : String, _ expected : String) async throws {
+    try await run(withStdin: input, output: expected, args: args)
+  }
 
-  
-  
+  /// Each case is: arguments, input, and the exit status of the system fold
+  @Test("Invalid usage is rejected as the system fold does", arguments: [
+    (["-w", "0"], "abc\n", 1),
+    (["-w", "x"], "abc\n", 1),
+  ] as [([String], String, Int)]) func rejected(_ args : [String], _ input : String, _ status : Int) async throws {
+    try await run(withStdin: input, status: status, error: /./, args: args)
+  }
 }

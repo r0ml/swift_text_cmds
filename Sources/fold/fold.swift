@@ -134,14 +134,12 @@ let DEFLINEWIDTH = 80
   // ==========================================================
   
   
-  // Function to update the current column position for a character
-  func newpos(col: Int, ch: Character) -> Int {
+  /// The column after displaying a character that starts in column `col`.
+  func newpos(col: Int, ch: Unicode.Scalar) -> Int {
     var column = col
     if options.bflag {
-      // In Swift, counting bytes can be done using UTF8 encoding
-      if let byte = ch.utf8.first {
-        column += 1
-      }
+      // Count bytes, not columns
+      column += ch.utf8.count
     } else {
       switch ch {
         case "\u{8}": // Backspace
@@ -153,8 +151,7 @@ let DEFLINEWIDTH = 80
         case "\t": // Tab
           column = (column + 8) & ~7
         default:
-          // Using Unicode scalar width
-          let width = ch.wcwidth
+          let width = Character(ch).wcwidth
           if width > 0 {
             column += width
           }
@@ -163,52 +160,48 @@ let DEFLINEWIDTH = 80
     return column
   }
   
-  // Fold Function
+  /// Breaks the lines of `input` so that none is wider than `width` columns.
   func fold(width: Int, input: String) -> String {
     var output = ""
+    var buf : [Unicode.Scalar] = []     // the line so far
     var col = 0
-    var buf = ""
-    var spaceIndex: Int? = nil
-    
-    for ch in input {
+
+    func text(_ scalars : ArraySlice<Unicode.Scalar>) -> String {
+      String(String.UnicodeScalarView(scalars))
+    }
+
+    for ch in input.unicodeScalars {
       if ch == "\n" {
-        output += buf + "\n"
-        buf = ""
+        output += text(buf[...]) + "\n"
+        buf.removeAll(keepingCapacity: true)
         col = 0
-        spaceIndex = nil
         continue
       }
-      
-      let newColumn = newpos(col: col, ch: ch)
-      if newColumn > width {
-        if options.sflag, let space = spaceIndex {
-          // Split at the last space
-          let splitIndex = buf.index(buf.startIndex, offsetBy: space + 1)
-          let line = String(buf[..<splitIndex])
-          output += line + "\n"
-          buf = String(buf[splitIndex...])
-          col = newpos(col: 0, ch: ch)
+
+      col = newpos(col: col, ch: ch)
+      if col > width {
+        // With -s, break after the last blank on the line, if there is one
+        let space = options.sflag ? buf.lastIndex { $0 == " " || $0 == "\t" } : nil
+        if let space {
+          let cut = space + 1
+          output += text(buf[..<cut]) + "\n"
+          buf.removeFirst(cut)
+          col = 0
+          for c in buf { col = newpos(col: col, ch: c) }
         } else {
-          // Split at the current position
-          output += buf + "\n"
-          buf = ""
-          col = newpos(col: 0, ch: ch)
+          output += text(buf[...]) + "\n"
+          buf.removeAll(keepingCapacity: true)
+          col = 0
         }
+        col = newpos(col: col, ch: ch)
       }
-      
       buf.append(ch)
-      col = newColumn
-      
-      if options.sflag, ch.isWhitespace {
-        spaceIndex = buf.count - 1
-      }
     }
-    
-    // Append any remaining buffer
+
+    // Whatever is left has no newline after it
     if !buf.isEmpty {
-      output += buf
+      output += text(buf[...])
     }
-    
     return output
   }
   

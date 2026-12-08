@@ -77,5 +77,100 @@ import ShellTesting
                    )
   }
   
-}
 
+  let sample = "a\n\n\nb\tc\n"
+
+  /// Runs cat on a temporary file holding `input`, so that the test does not depend on cat reading standard input.
+  func onFile(_ name : String, _ input : String, output : String, args : [String]) async throws {
+    let f = try tmpfile(name, input)
+    defer { rm(f) }
+    try await run(output: output, args: args.map { $0 as Arguable } + [f])
+  }
+
+  @Test("-n numbers every line") func n_flag() async throws {
+    try await onFile("cat_n", sample, output: "     1\ta\n     2\t\n     3\t\n     4\tb\tc\n", args: ["-n"])
+  }
+
+  @Test("-b numbers only the lines that are not blank") func b_flag() async throws {
+    try await onFile("cat_b", sample, output: "     1\ta\n\n\n     2\tb\tc\n", args: ["-b"])
+  }
+
+  @Test("-n pads the number to six columns as it grows") func n_flag_widths() async throws {
+    let input = String(repeating: "x\n", count: 120)
+    let expected = (1...120).map { n in
+      let d = String(n)
+      return String(repeating: " ", count: 6 - d.count) + d + "\tx\n"
+    }.joined()
+    try await onFile("cat_widths", input, output: expected, args: ["-n"])
+  }
+
+  @Test("-n with a last line that has no newline") func n_flag_unterminated() async throws {
+    try await onFile("cat_unterminated", "x\ny", output: "     1\tx\n     2\ty", args: ["-n"])
+  }
+
+  @Test("-t displays tabs as ^I") func t_flag() async throws {
+    try await onFile("cat_t", sample, output: "a\n\n\nb^Ic\n", args: ["-t"])
+  }
+
+  @Test("-e marks the end of each line") func e_flag() async throws {
+    try await onFile("cat_e", sample, output: "a$\n$\n$\nb\tc$\n", args: ["-e"])
+  }
+
+  @Test("-v displays control characters visibly") func v_flag() async throws {
+    try await onFile("cat_v", "a\u{01}b\n", output: "a^Ab\n", args: ["-v"])
+  }
+
+  @Test("-v displays DEL as ^?") func v_flag_del() async throws {
+    try await onFile("cat_v_del", "a\u{7f}b\n", output: "a^?b\n", args: ["-v"])
+  }
+
+  @Test("-u is accepted and does not change the output") func u_flag() async throws {
+    try await onFile("cat_u", sample, output: sample, args: ["-u"])
+  }
+
+  @Test("an unknown option prints the usage message") func bad_option() async throws {
+    try await run(status: 1, error: /usage:/, args: "-z")
+  }
+
+  @Test("with no file arguments cat copies standard input") func stdin_default() async throws {
+    try await run(withStdin: sample, output: sample, args: [String]())
+  }
+
+  @Test("binary data passes through unchanged from standard input") func binary_stdin() async throws {
+    let data = [UInt8](0...255)
+    try await run(withStdin: data, output: data, args: [String]())
+  }
+
+  @Test("several files are concatenated") func multiple_files() async throws {
+    let a = try tmpfile("cat_multi_a", sample)
+    let b = try tmpfile("cat_multi_b", "x\ny")
+    defer { rm(a, b) }
+    try await run(output: sample + "x\ny", args: a, b)
+  }
+
+  @Test("- reads standard input in the middle of the files") func dash_is_stdin() async throws {
+    let a = try tmpfile("cat_dash_a", "x\ny")
+    defer { rm(a) }
+    try await run(withStdin: "in\n", output: "x\nyin\nx\ny", args: a, "-", a)
+  }
+
+  @Test("-n restarts the numbering for each file") func n_flag_each_file() async throws {
+    let a = try tmpfile("cat_n_a", "p\nq\n")
+    let b = try tmpfile("cat_n_b", "r\n")
+    defer { rm(a, b) }
+    try await run(output: "     1\tp\n     2\tq\n     1\tr\n", args: "-n", a, b)
+  }
+
+  @Test("a missing file is reported and the rest are still printed") func missing_file() async throws {
+    let a = try tmpfile("cat_missing_a", "x\ny")
+    defer { rm(a) }
+    try await run(status: 1, output: "x\ny", error: /nosuch/, args: "/nonexistent/nosuch", a)
+  }
+
+  @Test("a large file is copied unchanged") func large_file() async throws {
+    let data = (0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ ($0 >> 8)) }
+    let f = try tmpfile("cat_large", data)
+    defer { rm(f) }
+    try await run(output: data, args: f)
+  }
+}

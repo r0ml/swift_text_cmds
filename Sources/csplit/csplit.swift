@@ -52,11 +52,9 @@
 import CMigration
 import Synchronization
 
-import signal_h
-import time_h
 
-import Darwin // for gettimeofday and uuid_generate
-
+/// Size of the chunks read when winding the overflow file backwards (C's `BUFSIZ` on Darwin).
+let bufferSize = 1024
 
 let doclean = Mutex(false)
 let filesToClean = Mutex<[String]>([])
@@ -166,18 +164,11 @@ let filesToClean = Mutex<[String]>([])
 
     if !options.kflag {
       doclean.withLock { $0 = true }
-      atexit(cleanup)
+      onExit { cleanup() }
 
-      var sa = sigaction()
-      sa.sa_flags = 0;
-      sa.__sigaction_u.__sa_handler = handlesig //    sa_handler = handlesig
-      sigemptyset(&sa.sa_mask)
-      sigaddset(&sa.sa_mask, SIGHUP)
-      sigaddset(&sa.sa_mask, SIGINT)
-      sigaddset(&sa.sa_mask, SIGTERM)
-      sigaction(SIGHUP, &sa, nil)
-      sigaction(SIGINT, &sa, nil)
-      sigaction(SIGTERM, &sa, nil)
+      for sig in [Signal.hangUp, .interrupt, .terminate] {
+        sig.install(.handler(handlesig))
+      }
     }
 
     lineno = 0
@@ -263,7 +254,7 @@ let filesToClean = Mutex<[String]>([])
   /*
    Explanation
    •  Signal Handling & Cleanup:
-   The C code’s signal handler and atexit(3) registration are reproduced by installing our C–compatible handlesig function and calling atexit (available via Darwin).
+   The C code’s signal handler and atexit(3) registration are reproduced by installing our C–compatible handlesig function and registering cleanup with onExit.
    */
 
 
@@ -272,7 +263,8 @@ let filesToClean = Mutex<[String]>([])
   /// zero–padded to the requested width.
   func newfile() throws(CmdErr) -> FileDescriptor {
     // Construct the file name.
-    let numStr = "%0\(options.sufflen)d".cFormat(nfiles)
+    let digits = String(nfiles)
+    let numStr = String(repeating: "0", count: max(0, options.sufflen - digits.count)) + digits
     currfile = options.prefix + numStr
     filesToClean.withLock { $0.append(currfile) }
     do {
@@ -339,9 +331,9 @@ let filesToClean = Mutex<[String]>([])
     outer:
       repeat {
         let k = try ofp.seek(offset: 0, from: .current)
-        let kk = k < BUFSIZ ? 0 : k - Int64(BUFSIZ)
+        let kk = k < bufferSize ? 0 : k - Int64(bufferSize)
         try ofp.seek(offset: kk, from: .start)
-        let buf = try ofp.readUpToCount(Int(BUFSIZ))
+        let buf = try ofp.readUpToCount(bufferSize)
         try ofp.seek(offset: kk, from: .start)
         for (i, c) in buf.reversed().enumerated() {
           if c == 10 {
@@ -538,8 +530,8 @@ let filesToClean = Mutex<[String]>([])
 func handlesig(signal: Int32) {
   // On non–Apple systems we could simply _exit(2), but here we do cleanup and re–raise.
   // Reset to default handler and re–raise:
-  signal_h.signal(signal, SIG_DFL)
-  raise(signal)
+  Signal(signal).install(.default)
+  Signal(signal).raiseHere()
 }
 
 /// Remove any partial output files created.
@@ -548,7 +540,7 @@ func cleanup() {
     let k = filesToClean.withLock { $0 }
     //    let fm = FileManager.default
     for i in k {
-      unlink(i)
+      try? FilePath(i).removeFile()
     }
   }
 }
@@ -560,34 +552,6 @@ enum StringEncodingError: Error {
 
 // ============
 
-private extension String {
-  func leftPad(toLength: Int, withPad character: Character) -> String {
-    if self.count >= toLength { return self }
-    return String(repeating: character, count: toLength - self.count) + self
-  }
-}
-
 public func globallyUniqueString() -> String {
-  // Generate UUID
-  var uuid: [UInt8] = Array(repeating: 0, count: 16)
-  Darwin.uuid_generate(&uuid)
-
-  let uuidHex = uuid.map { byte in
-    String(byte, radix: 16, uppercase: true).leftPad(toLength: 2, withPad: "0")
-  }.joined()
-
-  let uuidFormatted = "\(uuidHex.prefix(8))-\(uuidHex.dropFirst(8).prefix(4))-\(uuidHex.dropFirst(12).prefix(4))-\(uuidHex.dropFirst(16).prefix(4))-\(uuidHex.dropFirst(20).prefix(12))"
-
-  // Use gettimeofday for microsecond timestamp
-  var tv = time_h.timeval()
-  Darwin.gettimeofday(&tv, nil)
-  let microseconds = UInt64(tv.tv_sec) * 1_000_000 + UInt64(tv.tv_usec)
-
-  // Get PID
-  let pid = UInt64(getpid())
-
-  // Combine time + pid and format
-  let suffix = String(microseconds ^ pid, radix: 16, uppercase: true).leftPad(toLength: 16, withPad: "0")
-
-  return "\(uuidFormatted)-\(suffix)"
+  uuidString().uppercased()
 }
