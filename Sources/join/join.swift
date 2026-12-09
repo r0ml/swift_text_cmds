@@ -37,6 +37,13 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system join:
+ - Input is read as UTF-8 text: a byte that is not valid UTF-8 is replaced by U+FFFD, where the system join passes the
+   bytes through (in the C locale).
+ - Keys are compared with the collation of the locale (as the system join does); the tests cover the C and en_US.UTF-8 locales.
+ */
+
 import CMigration
 
 @main final class join : ShellCommand {
@@ -163,7 +170,10 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
         case "o":
           options.olist = (options.olist ?? []) + (try fieldarg(v))
         case "t":
-          if v.count == 1 {
+          if v.isEmpty {
+            // (as in the system join: an empty tab character is a NUL, which no text has, so every line is one field)
+            options.tabchar = "\0"
+          } else if v.count == 1 {
             options.tabchar = v.first!
           } else {
             throw CmdErr(1, "illegal tab character specification")
@@ -311,10 +321,9 @@ usage: join [-a fileno | -v fileno ] [-e string] [-1 field] [-2 field]
     if lp2.count <= fieldno2 {
       return -1
     }
-    let a = lp1[fieldno1].utf8
-    let b = lp2[fieldno2].utf8
-    if a.elementsEqual(b) { return 0 }
-    return a.lexicographicallyPrecedes(b) ? -1 : 1
+    // (in the order of the locale, as the system join does)
+    let order = collate(Array(lp1[fieldno1].utf8), Array(lp2[fieldno2].utf8))
+    return order < 0 ? -1 : order > 0 ? 1 : 0
   }
 
   /// The separator written between output fields

@@ -30,6 +30,11 @@
  * SUCH DAMAGE.
  */
 
+/*
+ Differences from the system head:
+ - There are none known: the input is copied as bytes, and the tests cover the C and en_US.UTF-8 locales.
+ */
+
 import CMigration
 
 @main final class head : ShellCommand {
@@ -74,6 +79,11 @@ import CMigration
   
   /// Turns the obsolete `-number` option into `-n number`.  Only the options are looked at: the scan
   /// stops at `--` or at the first argument that is not an option.
+  /// The number in a count argument (as strtol reads it, the white space before it is skipped)
+  func count(_ s : String) -> Int? {
+    Int(s.drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\u{0B}" || $0 == "\u{0C}" }))
+  }
+
   func obsolete(_ args: [String]) -> [String] {
     var result = args
     for (index, arg) in args.enumerated() {
@@ -110,13 +120,13 @@ import CMigration
     while let (k, v) = try go.getopt_long() {
       switch k {
         case "n", "lines":
-          if let value = Int(v), value > 0 {
+          if let value = count(v), value > 0 {
             opts.lineCount = value
           } else {
             throw CmdErr(1, "illegal line count -- \(v)")
           }
         case "c", "bytes":
-          if let value = Int(v), value > 0 {
+          if let value = count(v), value > 0 {
             opts.byteCount = value
           } else {
             throw CmdErr(1, "illegal byte count -- \(v)")

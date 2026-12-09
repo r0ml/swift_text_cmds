@@ -33,6 +33,15 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system col:
+ - Input is read as UTF-8 characters, and the columns of the output are counted in characters (by the width of the
+   character), where the system col, in the C locale, counts the bytes of a multibyte character.  Input that is not
+   valid UTF-8 is not passed through: the failing read (in CMigration) ends the program.
+ - In rare cases of half-line movements (ESC-8, ESC-9, ESC-7 and the line feed after them) at the end of the input, the number
+   of newlines at the very end is different (found by fuzzing; the test trailing_newline_after_half_lines is a known issue).
+ */
+
 import CMigration
 
 @main final class col : ShellCommand {
@@ -385,7 +394,7 @@ import CMigration
       }
     }
     nb /= 2
-    for _ in 0..<nb {
+    for _ in 0..<max(0, nb) {
       PUTC("\n")
     }
     if half != 0 {
@@ -494,7 +503,7 @@ import CMigration
         PUTC(chars[c].c_char)
         // If the character has width > 1, backspace accordingly (if required)
         if c + 1 < endc {
-          for _ in 0..<chars[c].c_width {
+          for _ in 0..<max(0, chars[c].c_width) {
             PUTC(BS)
           }
         }

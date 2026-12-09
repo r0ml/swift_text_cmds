@@ -147,6 +147,14 @@
  *   been tested on my FreeBSD machine. Your mileage may vary.
  */
 
+/*
+ Differences from the system fmt:
+ - With -p (indented paragraphs), in some paragraphs whose lines have different indentations the indentation of the lines that
+   are wrapped is not the same as the system fmt's (found by fuzzing; the test indented_paragraph_wrap is a known issue).
+ - Input is read as UTF-8 characters and widths are counted in characters (by the width of the character); input that is not valid
+   UTF-8 is an error (the system fmt, in the C locale, passes the bytes through, and drops the bytes that it cannot print).
+ */
+
 import CMigration
 
 let EX_NOINPUT = 66
@@ -193,7 +201,15 @@ let EX_USAGE = 64
     let go = BSDGetopt(supportedFlags)
     
     var widthDigits = ""
-    thewhile: while let (k, v) = try go.getopt() {
+    thewhile: while true {
+      let option : (Character, String)?
+      do {
+        option = try go.getopt()
+      } catch {
+        // (an option that is not one: the usage status)
+        throw CmdErr(Int(EX_USAGE), error.message)
+      }
+      guard let (k, v) = option else { break }
       switch k {
         case "-":
           break thewhile
@@ -237,7 +253,7 @@ let EX_USAGE = 64
           // -width: adjacent digits form a single number
           widthDigits.append(k)
         case "h": fallthrough
-        default: throw CmdErr(1)
+        default: throw CmdErr(Int(EX_USAGE))
       }
     }
     
@@ -355,22 +371,36 @@ let EX_USAGE = 64
     return line.contains( pattern ) 
   }
   
-  /// Replaces each tab in a line by the spaces that reach the next tab stop.
+  /// Cleans a line as the original does when it reads one: each tab becomes the spaces that reach the next tab stop, a
+  /// backspace removes the character before it, characters that cannot be printed are dropped (unless the line is a troff
+  /// request, which is left as it is), and the blanks at the end of the line are dropped.
   func expandTabs(_ line: String) -> String {
-    guard line.contains("\t") else { return line }
-    var result = ""
+    let troff = line.first == "." && !options.formatTroff
+    var result : [Character] = []
+    var pending = 0   // the blanks that wait for a character to come after them
     var column = 0
     for ch in line {
-      if ch == "\t" {
-        let n = options.tabWidth - column % options.tabWidth
-        result += String(repeating: " ", count: n)
-        column += n
-      } else {
+      if ch == " " {
+        pending += 1
+      } else if ch == "\t" {
+        pending += options.tabWidth - (column + pending) % options.tabWidth
+      } else if ch == "\u{08}" {
+        if column > 0 {
+          column -= 1
+          if let last = result.popLast() {
+            // (the width of what was taken off stays out of the column)
+            column = max(0, column - max(0, last.wcwidth - 1))
+          }
+        }
+      } else if troff || ch.iswprint {
+        result.append(contentsOf: Array(repeating: " ", count: pending))
+        column += pending
+        pending = 0
         result.append(ch)
         column += max(0, ch.wcwidth)
       }
     }
-    return result
+    return String(result)
   }
 
   /// Splits a line (whose leading blanks have been removed) into its words, each with the number
@@ -472,15 +502,10 @@ let EX_USAGE = 64
 //    let buffer = StreamReader(stream: stream)
     do {
       for try await line in stream.bytes.lines {
-        let trimmedLine = String((line.drop { $0.isWhitespace }).reversed().drop(while: { $0.isWhitespace }).reversed())
+        let trimmedLine = String(expandTabs(line).drop { $0.isWhitespace })
         let lineWidth = trimmedLine.wcwidth()
         var padding = ""
-//        var currentWidth = 0
-        padding = String(repeating: " ", count: (options.goalLength + 1 - lineWidth)/2)
-//        while currentWidth < (options.goalLength - lineWidth)/2 {
-//          padding += " "
-//          currentWidth += 1
-//        }
+        padding = String(repeating: " ", count: max(0, (options.goalLength + 1 - lineWidth)/2))
         print("\(padding)\(trimmedLine)")
       }
       

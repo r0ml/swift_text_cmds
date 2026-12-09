@@ -186,6 +186,7 @@ import CMigration
       } else if current == "\t" {
         if options.flags.contains(.tflag) {
           writeToStdout("^I")
+          prev = current
           continue
         }
       } else if options.flags.contains(.vflag) {

@@ -37,6 +37,15 @@
  */
 
 
+/*
+ Differences from the system fold:
+ - A NUL in a line: the system fold, reading C strings, drops what follows it in the line; this fold keeps it (the test nul_in_line
+   is a known issue).
+ - Input is read as UTF-8 characters, and columns are counted in characters (by the width of the character), where the system fold,
+   in the C locale, counts the bytes of a multibyte character (with -b the bytes are counted here as there).  Input that is not
+   valid UTF-8 has the bad bytes replaced by U+FFFD (the system fold passes them through).
+ */
+
 import CMigration
 
 // Constants
@@ -107,14 +116,7 @@ let DEFLINEWIDTH = 80
       }
     } else {
       for file in files {
-        if file == "-" {
-          if let input = readStdin() {
-            let folded = fold(width: options.width, input: input)
-            print(folded, terminator: "")
-          }
-          continue
-        }
-        
+        // (as in the system fold, "-" is the name of a file, not the standard input)
         do {
           let input = try FilePath(file).readAsString(encoding: .utf8)
 //          let input = try String(contentsOfFile: file, encoding: .utf8)

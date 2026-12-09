@@ -35,6 +35,14 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system comm:
+ - When both files are the standard input (comm - -), the system comm reads their lines alternately from it; here each reads
+   the standard input on its own, so the second one finds it at its end (the test both_standard_input is a known issue).
+ - Input is read as UTF-8 characters, and input that is not valid UTF-8 is an error (the system comm, in the C locale, passes the
+   bytes through).  The order of the lines is the one of the locale (as strcoll gives it); -i compares the lowercased lines.
+ */
+
 import CMigration
 
 @main final class comm : ShellCommand {
@@ -140,13 +148,16 @@ import CMigration
       let tline2 = options.iflag ? line2?.lowercased() : line2
 //      let cmp = tline1!.compare(tline2!)
       
-      if tline1 == tline2 {
+      // (the order is the one of the locale, as strcoll gives it)
+      let order = collate(Array(tline1!.utf8), Array(tline2!.utf8))
+      
+      if order == 0 {
         read1 = true
         read2 = true
         if let col3 {
           print("\(col3)\(line1!)")
         }
-      } else if tline1! < tline2! {
+      } else if order < 0 {
         read1 = true
         read2 = false
         if let col1 {

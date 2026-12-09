@@ -33,6 +33,15 @@
  SUCH DAMAGE.
  */
 
+/*
+ Differences from the system column:
+ - Input is read as UTF-8 characters, and widths are counted in characters (by the width of the character), where the system
+   column, in the C locale, counts the bytes of a multibyte character; input that is not valid UTF-8 has the bad bytes replaced
+   by U+FFFD (the system column passes them through).
+ - With -t, a row that has no fields (all separators) makes the system column write "(null)": that bug is not copied (the test
+   empty_row_in_table is a known issue).
+ */
+
 import CMigration
 
 @main final class column : ShellCommand {
@@ -59,9 +68,12 @@ import CMigration
     while let (k, v) = try go.getopt() {
       switch k {
         case "c":
-          if let a = Int(v) {
-            options.termwidth = a
-          }
+          // (as atoi reads it: what is not a number is 0)
+          var t = Substring(v)
+          while let c = t.first, c == " " || c == "\t" || c == "\n" { t = t.dropFirst() }
+          var sign = 1
+          if let c = t.first, c == "-" || c == "+" { sign = c == "-" ? -1 : 1; t = t.dropFirst() }
+          options.termwidth = sign * (Int(t.prefix(while: { $0 >= "0" && $0 <= "9" })) ?? 0)
         case "s":
           options.separator = v
         case "t":
@@ -79,16 +91,30 @@ import CMigration
   
   func runCommand() throws(CmdErr) {
     var data = String()
-    var se = FileDescriptor.standardError
     var eval = 0
+
+    /// Takes the lines of what was read: a last line that has no newline is too long, as far as the system column is
+    /// concerned (it reads lines into a buffer that must hold the newline): it is reported and left out
+    func ingest(_ d : [UInt8]) {
+      var s = String(decoding: d, as: UTF8.self)
+      if let last = s.unicodeScalars.last, last != "\n" {
+        warnx("line too long")
+        eval = 1
+        if let nl = s.unicodeScalars.lastIndex(of: "\n") {
+          s = String(s.unicodeScalars[...nl])
+        } else {
+          s = ""
+        }
+      }
+      data.append(s)
+    }
     
     if options.args.count == 0 {
       do {
         let d = try FileDescriptor.standardInput.readToEnd()
-        let s = String(decoding: d, as: UTF8.self)
-        data.append(s)
+        ingest(d)
       } catch {
-        "stdin: \(error)".write(to: &se)
+        warnx("stdin: \(error)")
         eval = 1
       }
     } else {
@@ -96,17 +122,17 @@ import CMigration
         do {
           let fp = try FileDescriptor(forReading: a)
           let d = try fp.readToEnd()
-             let s = String(decoding: d, as: UTF8.self) 
-            data.append(s)
+          ingest(d)
           try fp.close()
         } catch {
-          "\(a): \(error)\n".write(to: &se)
+          warnx("\(a): \(error)")
           eval = 1
         }
       }
     }
-    // Lines that are blank (or only whitespace) are skipped; the others are kept as they are
-    let list = data.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" })
+    // Lines that are blank (or only whitespace) are skipped; the others are kept as they are.  (The lines end at a
+    // newline: a carriage return before it is part of the line.)
+    let list = data.unicodeScalars.split(whereSeparator: { $0 == "\n" }).map { Substring($0) }
       .filter { l in !l.allSatisfy { $0.isWhitespace } }
     if list.count == 0 {
       throw CmdErr(eval, "")

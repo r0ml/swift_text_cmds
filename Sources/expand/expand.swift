@@ -33,6 +33,15 @@
  */
 
 
+/*
+ Differences from the system expand:
+ - Input is read as UTF-8 characters, and columns are counted in characters (by the width of the character), where
+   the system expand, in the C locale, counts the bytes of a multibyte character: the spaces written after non-ASCII
+   text are different in the C locale (the test width_in_characters is a known issue); in a UTF-8 locale they are the same.
+ - A byte that is not valid UTF-8 is replaced by U+FFFD; the system expand, in the C locale, passes it through, and in a UTF-8
+   locale reports `Illegal byte sequence` and goes on to the next file (the test invalid_utf8 is a known issue).
+ */
+
 import CMigration
 
 let SILLY: Int = Int.max // Represents a value that should never be a genuine line length
@@ -83,18 +92,12 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
     if !options.args.isEmpty {
       for file in options.args {
         do {
-          if file == "-" {
-            // Read from standard input
-            try processInput(fileHandle: FileDescriptor.standardInput, curfile: "stdin")
-          } else {
-            // Open the file
-//            let url = URL(fileURLWithPath: file)
-            let fileHandle = try FileDescriptor(forReading: file)
-            try processInput(fileHandle: fileHandle, curfile: file)
-            try fileHandle.close()
-          }
+          // (as in the system expand, "-" is the name of a file, not the standard input)
+          let fileHandle = try FileDescriptor(forReading: file)
+          try processInput(fileHandle: fileHandle, curfile: file)
+          try fileHandle.close()
         } catch {
-          warn("Warning: \(file): \(error)")
+          warnx("\(file): \(error)")
           rval = 1
         }
       }
@@ -103,7 +106,7 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
         // No files provided, read from standard input
         try processInput(fileHandle: FileDescriptor.standardInput, curfile: "stdin")
       } catch {
-        warn("Warning: stdin: \(error)")
+        warnx("stdin: \(error)")
         rval = 1
       }
     }
@@ -133,26 +136,30 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
       }
       
       if numberString.isEmpty {
-        throw CmdErr(1, "Error: bad tab stop spec")
+        errx(1, "bad tab stop spec")
       }
       
       if let number = Int(numberString), number > 0 {
         if options.nstops > 0 && number <= options.tabstops[options.nstops - 1] {
-          throw CmdErr(1, "Error: bad tab stop spec")
+          errx(1, "bad tab stop spec")
         }
         if options.nstops >= MAX_TABSTOPS {
-          throw CmdErr(1, "Error: too many tab stops")
+          errx(1, "too many tab stops")
         }
         options.tabstops[options.nstops] = number
         options.nstops += 1
       } else {
-        throw CmdErr(1, "Error: bad tab stop spec")
+        errx(1, "bad tab stop spec")
       }
       
       // After a number, expect a comma or whitespace or end of string
       if currentIndex < cp.endIndex && cp[currentIndex] != "," && !cp[currentIndex].isWhitespace {
-        throw CmdErr(1, "Error: bad tab stop spec")
+        errx(1, "bad tab stop spec")
       }
+    }
+    // (a list with no stops in it is no list)
+    if options.nstops == 0 {
+      errx(1, "bad tab stop spec")
     }
   }
   
@@ -171,10 +178,21 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
   func processInput(fileHandle: FileDescriptor, curfile: String) throws {
     var column = 0
     
-    // Read data in chunks]
+    // Read data in chunks
+    var pending : [UInt8] = []   // the start of a character that is cut short by the end of a chunk
     while true {
-      let data = try fileHandle.readUpToCount(4096)
-      if data.count == 0 { break }
+      var data = pending
+      let more = try fileHandle.readUpToCount(4096)
+      data.append(contentsOf: more)
+      pending = []
+      if more.count == 0 && data.isEmpty { break }
+      if more.count > 0 {
+        let keep = incompleteTail(data)
+        if keep > 0 {
+          pending = Array(data.suffix(keep))
+          data.removeLast(keep)
+        }
+      }
       
       // Convert data to a string using the current locale's encoding
       let string = String(decoding: data, as: UTF8.self)
@@ -183,8 +201,10 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
       //  exit(EXIT_FAILURE)
       // }
       
-      // Iterate over each Unicode scalar in the string
-      for wc in string {
+      // Iterate over each Unicode scalar in the string (a Character can be several: a carriage return with the
+      // newline after it is one)
+      for sc in string.unicodeScalars {
+        let wc = Character(sc)
 
         switch wc {
           case "\t":
@@ -222,11 +242,11 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
               }
             }
             
-          case "\u{07}":
+          case "\u{08}":
             if column > 0 {
               column -= 1
             }
-            print("\u{07}", terminator: "")
+            print("\u{08}", terminator: "")
             
           case "\n":
             print("\n", terminator: "")
@@ -245,3 +265,19 @@ let MAX_TABSTOPS = 100    // Maximum number of tab stops
   
 }
 
+/// The number of bytes at the end of the data that are the start of a UTF-8 character that is not all there
+func incompleteTail(_ d : [UInt8]) -> Int {
+  var back = 0
+  var i = d.count - 1
+  while i >= 0 && back < 4 {
+    let b = d[i]
+    back += 1
+    if b & 0xC0 == 0x80 {          // a continuation byte: look further back for the start
+      i -= 1
+      continue
+    }
+    let need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1
+    return need > back ? back : 0
+  }
+  return 0
+}

@@ -34,6 +34,16 @@
  */
 
 
+/*
+ Differences from the system unexpand:
+ - Input is read as UTF-8 characters, and the columns of the output are counted in characters (by the width of the
+   character), where the system unexpand, in the C locale, counts the bytes of a multibyte character: the tabs and
+   spaces written after non-ASCII text are different in the C locale (the test width_in_characters is a known issue);
+   in a UTF-8 locale they are the same.
+ - Input that is not valid UTF-8 is not passed through: the failing read (in CMigration) ends the program (the test
+   invalid_utf8 is a known issue).
+ */
+
 import CMigration
 
 @main final class unexpand : ShellCommand {
@@ -106,7 +116,10 @@ import CMigration
     var n = 0
     var writingRestOfLine = false
     do {
-      for try await ch in fh.characters {
+      for try await chx in fh.characters {
+       // (a Character can be several scalars: a carriage return with the newline after it is one)
+       for sc in chx.unicodeScalars {
+        let ch = Character(sc)
         if writingRestOfLine {
           if ch != "\n" {
             FileDescriptor.standardOutput.write(String(ch))
@@ -163,8 +176,8 @@ import CMigration
           }
           while (ocol < dcol && n < options.tabstops.count && ocol < limit) {
             FileDescriptor.standardOutput.write("\t")
-            n += 1
             ocol = options.tabstops[n]
+            n += 1
           }
         }
         
@@ -203,6 +216,7 @@ import CMigration
         if (!options.all || dcol >= limit) {
           writingRestOfLine = true
         }
+       }
       }
     } catch {
 //    if (ferror(stdin)) {

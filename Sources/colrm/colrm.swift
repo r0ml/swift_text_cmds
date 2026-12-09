@@ -31,6 +31,15 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system colrm:
+ - Input is read as UTF-8 characters, and columns are counted in characters (by the width of the character), where the system
+   colrm, in the C locale, counts the bytes of a multibyte character (in a UTF-8 locale they are the same; the test
+   columns_in_characters is a known issue).  Input that is not valid UTF-8 is not passed through: the failing read (in
+   CMigration) ends the program.
+ - The option -f (the file to read) is not one of the system colrm.
+ */
+
 import CMigration
 
 @main final class colrm : ShellCommand {
@@ -45,6 +54,13 @@ import CMigration
   }
 
   var options : CommandOptions!
+
+  /// A column number as strtol reads it: leading white space and a sign are allowed
+  func columnNumber(_ s : String) -> Int? {
+    var t = Substring(s)
+    while let c = t.first, c == " " || c == "\t" || c == "\n" || c == "\u{0b}" || c == "\u{0c}" || c == "\r" { t = t.dropFirst() }
+    return Int(t)
+  }
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
@@ -61,7 +77,7 @@ import CMigration
     let a = go.remaining
     switch a.count {
       case 2:
-          if let stop = Int(a[1]),
+          if let stop = columnNumber(a[1]),
              stop > 0 {
             options.stop = stop
           } else {
@@ -69,7 +85,7 @@ import CMigration
           }
         fallthrough
       case 1:
-        if let start = Int(a[0]),
+        if let start = columnNumber(a[0]),
            start > 0 {
           options.start = start
         } else {
@@ -92,7 +108,9 @@ import CMigration
       let fd = options.inFile == "-" ? FileDescriptor.standardInput : try FileDescriptor(forReading: options.inFile.string)
       for try await buf in fd.bytes.lines(true) {
         var column = 0
-        let bx = buf.compactMap { ch in
+        // (by scalars: a carriage return with the newline after it is one Character)
+        let bx = buf.unicodeScalars.compactMap { sc -> Character? in
+          let ch = Character(sc)
           switch ch {
             case "\u{08}":
               if column > 0 { column -= 1 }
@@ -102,7 +120,7 @@ import CMigration
               column = 0
             default:
               let width = ch.wcwidth
-              column += width
+              if width > 0 { column += width }
           }
           if options.start == 0 || column < options.start || (options.stop > 0 && column > options.stop) {
             return ch
