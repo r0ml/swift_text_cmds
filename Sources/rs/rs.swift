@@ -34,6 +34,20 @@
  */
 
 
+/*
+ Differences from the system rs:
+ - rs works on characters (Swift Characters): the widths of entries, the padding, -H lengths and the separators
+   (-c, -s, -C, -S; a multibyte character may be one) are counted in characters, where the system rs counts bytes.
+   Lines are split at the newline byte; the limit on the length of a line (2048) is counted in characters.  Input that
+   is not valid UTF-8 has the bad bytes replaced by U+FFFD.
+ - A separator given with an option is its first character only; the system rs takes its first byte.
+ - -k2j and the like: the option argument is the digits that follow, and what comes after them is ignored (the system
+   rs goes on to read it as more options).
+ - With -c and an empty column, and with ragged input and -T, the system rs works from uninitialised memory or from the
+   difference between two unrelated pointers: its output is undefined, so is not matched (the test for it, empty_columns,
+   is a known issue).
+ */
+
 import CMigration
 
 let LINE_MAX: Int = 2048

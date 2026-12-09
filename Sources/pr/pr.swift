@@ -41,6 +41,15 @@
  */
 
 
+/*
+ Differences from the system pr:
+ - Columns are aligned by characters; the system pr, in the C locale, counts the bytes of a multibyte character, so
+   non-ASCII text is aligned differently (those cases are left out of the tests).
+ - The locale handling (setlocale for the time format and nl_langinfo(D_MD_ORDER) for the day-first order of the date
+   in the header) is the original's, still on Darwin: it needs an API in CMigration.
+ - Input that is not valid UTF-8 is not passed through as it is.
+ */
+
 import CMigration
 
 import locale_h

@@ -46,8 +46,15 @@ extension tail {
    */
   func obsolete(_ argv : ArraySlice<String>) throws(CmdErr) -> [String] {
     var tr = false
+    var skip = false
     var res = [String]()
     for ap in argv {
+      if skip {
+        // the argument of the option before
+        skip = false
+        res.append(ap)
+        continue
+      }
       if tr {
         res.append(ap)
         continue
@@ -105,7 +112,7 @@ extension tail {
           throw CmdErr(1, "illegal option -- \(ap)")
         }
           res.append(tap)
-          res.append(String(nap.dropFirst()))
+          res.append(nap)
         continue
 
       /*
@@ -113,7 +120,9 @@ extension tail {
        * with the next option.
        */
         case "b", "c", "n":
-          res.append("-"+String(k))
+          res.append(ap)
+          // (the argument is the next word unless it is attached to the option)
+          skip = ap.count == 2
           continue
 
           /* Options w/o arguments, continue with the next option. */

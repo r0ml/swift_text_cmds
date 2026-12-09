@@ -36,12 +36,24 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system tail:
+ - The -f and -F code (forward.swift) still uses kqueue, kevent and lseek from Darwin: there is no wrapper for them
+   in CMigration.
+ - The behaviour of the system tail that looks like a bug is copied: -b counts bytes (the offset is not multiplied by
+   512) but +N still has 512 taken from it, which makes it negative (a regular file reports `Invalid argument`; a pipe
+   is read to the end and nothing is shown; with -r, `failed to allocate memory`); -r -c N on a pipe that has fewer
+   than N bytes loses its first line; -r on a pipe of one byte shows nothing; the argument "-" is a file name.
+ - Files are read with ordinary reads (a regular file in the reverse case is read into memory); the original maps
+   them with mmap.
+ */
+
 import CMigration
 
 @main final class tail : ShellCommand {
   
   var usage : String = """
-Usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
+usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
 """
   
   struct CommandOptions {
@@ -143,10 +155,11 @@ Usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
   
   func runCommand() async throws(CmdErr) {
     if options.filePaths.count > 0 && options.fflag {
-      var files = try options.filePaths.map { (x : String) throws(CmdErr) -> FileInfo in
+      var files = options.filePaths.map { (x : String) -> FileInfo in
         let fi = FileInfo(x)
         if !options.Fflag && fi.descriptor == nil {
-          throw CmdErr(1, "\(x): unable to open")
+          // report why (it is not an error to follow a file that will not open: the others are followed)
+          do { try FileDescriptor(forReading: x).close() } catch { ierr(x, error) }
         }
         return fi
       }
@@ -155,28 +168,33 @@ Usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
       } catch {
         throw CmdErr(1, "\(error)")
       }
+      if rval != 0 { throw CmdErr(Int(rval)) }
     } else if options.filePaths.count > 0 {
       var first = true
       for fn in options.filePaths {
-          do {
-            let fp = try FileDescriptor(forReading: fn)
-            if options.vflag || (!options.qflag && options.filePaths.count > 1) {
-              if (!first) { print("") }
-              print("==> \(fn) <==")
-              first = false
-            }
-            // FIXME: what about the directory?
-            if options.rflag {
-              try await reverse(fp, fn)
-            } else {
-              try await forward(fp, fn)
-            }
-            
-          } catch {
-            // FIXME: in the original, it doesn't throw, it warns and continues
-            throw CmdErr(1, "\(fn): \(error)")
+        let fp : FileDescriptor
+        do {
+          fp = try FileDescriptor(forReading: fn)
+        } catch {
+          ierr(fn, error)
+          continue
+        }
+        defer { try? fp.close() }
+        if options.vflag || (!options.qflag && options.filePaths.count > 1) {
+          printfn(fn, !first)
+          first = false
+        }
+        do {
+          if options.rflag {
+            try reverse(fp, fn)
+          } else {
+            try forward(fp, fn)
           }
-          
+        } catch let e as CmdErr {
+          throw e
+        } catch {
+          ierr(fn, error)
+        }
       }
     } else {
       let fn = "stdin";
@@ -187,43 +205,106 @@ Usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
        */
       if let fm = try? FileDescriptor.standardInput.stat(),
          fm.type == .fifo {
-
-//      if (Darwin.lseek(FileDescriptor.standardInput.rawValue, 0, Darwin.SEEK_CUR) == -1 && Darwin.errno == Darwin.ESPIPE) {
-//        Darwin.errno = 0;
         fflag = false    /* POSIX.2 requires this. */
       }
-      
+
       do {
         if (options.rflag) {
-          try await reverse(FileDescriptor.standardInput, fn)
+          try reverse(FileDescriptor.standardInput, fn)
         } else if fflag {
           var ff = [FileInfo()]
           try await follow(&ff)
         } else {
-          try await forward(FileDescriptor.standardInput, fn)
+          try forward(FileDescriptor.standardInput, fn)
         }
+      } catch let e as CmdErr {
+        throw e
       } catch {
-        throw CmdErr(1, "\(error)")
+        ierr(fn, error)
       }
     }
-    // exit(Int32(rval))
+    if rval != 0 { throw CmdErr(Int(rval)) }
   }
-  
 
-  // FIXME: do this without passing in CommandOptions?
+  /// A number as the offset of an option: a number in C syntax (so decimal, octal or hexadecimal) with an optional
+  /// size suffix; anything after the suffix is ignored.
+  func offsetValue(_ s : String) throws(OffsetError) -> Int64 {
+    var chars = Array(s.utf8)[...]
+    func space(_ c : UInt8) -> Bool { c == 0x20 || (c >= 0x09 && c <= 0x0d) }
+    while let c = chars.first, space(c) { chars = chars.dropFirst() }
+    var negative = false
+    if let c = chars.first, c == UInt8(ascii: "+") || c == UInt8(ascii: "-") {
+      negative = c == UInt8(ascii: "-")
+      chars = chars.dropFirst()
+    }
+    func digit(_ c : UInt8) -> UInt64? {
+      switch c {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return UInt64(c - UInt8(ascii: "0"))
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return UInt64(c - UInt8(ascii: "a")) + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return UInt64(c - UInt8(ascii: "A")) + 10
+        default: return nil
+      }
+    }
+    var base : UInt64 = 10
+    if chars.first == UInt8(ascii: "0") {
+      if chars.count > 2, chars[chars.startIndex + 1] | 0x20 == UInt8(ascii: "x"), digit(chars[chars.startIndex + 2]) != nil {
+        base = 16
+        chars = chars.dropFirst(2)
+      } else {
+        base = 8
+      }
+    }
+    var value : UInt64 = 0
+    var any = false
+    while let c = chars.first, let d = digit(c), d < base {
+      let (m, o1) = value.multipliedReportingOverflow(by: base)
+      let (a, o2) = m.addingReportingOverflow(d)
+      if o1 || o2 { throw .tooLarge }
+      value = a
+      any = true
+      chars = chars.dropFirst()
+    }
+    if !any { throw .invalid }
+    if let c = chars.first {
+      let shift : UInt64
+      switch c | 0x20 {
+        case UInt8(ascii: "b"): shift = 0
+        case UInt8(ascii: "k"): shift = 10
+        case UInt8(ascii: "m"): shift = 20
+        case UInt8(ascii: "g"): shift = 30
+        case UInt8(ascii: "t"): shift = 40
+        case UInt8(ascii: "p"): shift = 50
+        case UInt8(ascii: "e"): shift = 60
+        default: throw .invalid
+      }
+      if value > (UInt64.max >> shift) { throw .tooLarge }
+      value <<= shift
+    }
+    if value > UInt64(Int64.max) { throw .tooLarge }
+    return negative ? -Int64(value) : Int64(value)
+  }
+
+  enum OffsetError : Error {
+    case invalid, tooLarge
+  }
+
   func ARG(_ options : inout CommandOptions, _ optarg : String, _ units : Int, _ forward : STYLE, _ backward : STYLE) throws(CmdErr) {
     if (options.style != .NOTSET) {
       throw CmdErr(1)
     }
-    
+
+    let value : Int64
     do {
-      options.off = try Int64(expand_number(optarg))
+      value = try offsetValue(optarg)
     } catch {
-      throw CmdErr(1, "illegal offset -- \(optarg)")
+      switch error {
+        case .invalid: errx(1, "illegal offset -- \(optarg): Invalid argument")
+        case .tooLarge: errx(1, "illegal offset -- \(optarg): Result too large")
+      }
     }
-    if (options.off > Int.max / units || options.off < Int.min / units ) {
-      throw CmdErr(1, "illegal offset -- \(optarg)")
-    }
+    // (as in the system tail, the offset is not multiplied by the unit of the option -- so -b counts bytes --
+    // but a unit is taken off an offset that is measured from the start)
+    options.off = value
     switch optarg.first {
       case "+":
         if (options.off != 0) {
@@ -236,7 +317,6 @@ Usage: tail [-F | -f | -r] [-q] [-b # | -c # | -n #] [file ...]
       default:
         options.style = backward
     }
-    
   }
 }
 

@@ -38,101 +38,19 @@ import CMigration
 
 extension tail {
 
-  /// Logs an error with a file name.
-  func ierr(_ filename: String) {
-    print("Error: \(filename)")
+  /// Reports an error for a file, and goes on (the exit status will say there was one)
+  func ierr(_ filename: String, _ error : any Error) {
+    warnx("\(filename): \(error)")
     rval = 1
   }
 
-  /*
-  /// Logs an output error and exits.
-  func oerr() {
-    fatalError("Error: stdout")
+  /// Writes bytes to the standard output
+  func emit(_ bytes : ArraySlice<UInt8>) {
+    try? FileDescriptor.standardOutput.writeAll(Array(bytes))
   }
-  */
 
-  /*
-  /// Structure representing memory-mapped file info
-  struct MapInfo {
-    var fd: Int32
-    var start: UnsafeMutableRawPointer?
-    // FIXME: are these always Int64 (originally off_t)
-    var mapOffset: Int64
-    var mapLength: Int64
-    var maxOffset: Int64
+  /// Prints a file name as a header; `newline` is whether there is something before it
+  func printfn(_ filename: String, _ newline: Bool) {
+    emit(Array(((newline ? "\n" : "") + "==> \(filename) <==\n").utf8)[...])
   }
-  */
-  
-  /// Prints `len` bytes from a file starting at `startOffset`, possibly adjusting the memory map.
-/*  func mapprint(mip: inout MapInfo, startOffset: off_t, length: off_t) -> Int {
-    var remainingLength = length
-    var currentOffset = startOffset
-    
-    while remainingLength > 0 {
-      if currentOffset < mip.mapOffset || currentOffset >= mip.mapOffset + mip.mapLength {
-        if maparound(mip: &mip, offset: currentOffset) != 0 {
-          return 1
-        }
-      }
-      
-      var bytesToPrint = (mip.mapOffset + mip.mapLength) - currentOffset
-      if bytesToPrint > remainingLength {
-        bytesToPrint = remainingLength
-      }
-      
-      if let startPointer = mip.start {
-        WR(startPointer.advanced(by: Int(currentOffset - mip.mapOffset)), Int(bytesToPrint))
-      }
-      
-      currentOffset += bytesToPrint
-      remainingLength -= bytesToPrint
-    }
-    
-    return 0
-  }
-*/
-  
-  /// Moves the memory map window to contain the byte at `offset`.
-/*  func maparound(mip: inout MapInfo, offset: off_t) -> Int {
-    let TAILMAPLEN: off_t = 4096  // Example size for memory mapping
-    
-    if let start = mip.start {
-      munmap(start, mip.mapLength)
-    }
-    
-    mip.mapOffset = offset & ~(TAILMAPLEN - 1)
-    mip.mapLength = TAILMAPLEN
-    
-    if mip.mapLength > (mip.maxOffset - mip.mapOffset) {
-      mip.mapLength = mip.maxOffset - mip.mapOffset
-    }
-    
-    if mip.mapLength <= 0 {
-      fatalError("Invalid map length")
-    }
-    
-    let mappedMemory = mmap(nil, Int(mip.mapLength), PROT_READ, MAP_SHARED, mip.fd, mip.mapOffset)
-    
-    if mappedMemory == MAP_FAILED {
-      return 1
-    }
-    
-    mip.start = mappedMemory
-    return 0
-  }
-*/
-  
-  /// Prints a file name without stdio buffering.
-/*  func printfn(_ filename: String, printNewline: Bool) {
-    if printNewline {
-      WR("\n", 1)
-    }
-    WR("==> ", 4)
-    WR(filename, filename.utf8.count)
-    WR(" <==\n", 5)
-  }
-  
-  
-    #define TAILMAPLEN (4<<20)
-  */
 }

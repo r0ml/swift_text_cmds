@@ -33,6 +33,16 @@
  * SUCH DAMAGE.
  */
 
+/*
+ Differences from the system cut:
+ - -c always cuts by characters (the original chooses between characters and bytes by the maximum bytes per character
+   of the locale, which needs an API in CMigration); two tests (latin1 and c_flag_c_locale_multibyte) are known issues
+   for that.
+ - -b reads each byte as a Latin-1 character and writes it back out as UTF-8, so non-ASCII bytes are written
+   double-encoded (h\u{e9}llo with -b1-3 gives c3 83 c2 a9 where the system gives c3 a9).  This is not fixed yet.
+ - Input that is not valid UTF-8 is an error for -c and -f (the system cut, in the C locale, passes the bytes through).
+ */
+
 import CMigration
 
 @main final class cut : ShellCommand {

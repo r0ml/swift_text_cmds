@@ -33,6 +33,17 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system split (it follows the system split, not the FreeBSD one):
+ - There is no automatic extension of the suffix: -a 0 is the same as the default of two letters, and when the names
+   run out `split: too many files` is reported (exit status 65).
+ - The regular expression of -p is the POSIX one of the system (regcomp and regexec), which keeps `import Darwin`
+   until the regular expression pass.  As in the system split, the pattern is matched against each line with its last
+   byte left off (so a last line that has no newline loses a real character).
+ - -b with a byte count that does not fit in a signed 64-bit integer (8E and up) reports `write: Invalid argument`
+   (exit status 74), as the system split does, after creating the first (empty) file.
+ */
+
 import CMigration
 
 // for regcomp and regex

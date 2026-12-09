@@ -33,6 +33,32 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system tr (found by comparing the two, in the C locale for the most part):
+
+ - Characters.  This tr works on characters -- Unicode scalars, read as UTF-8 -- where the system tr works on bytes
+   (or on the wide characters of the locale).  Non-ASCII input has not been compared with the system tr.  Input that
+   is not valid UTF-8 is not passed through as it is.
+
+ - Locale.  The locale is queried with ___mb_cur_max() (here, and in str.swift), which still needs a CMigration API.
+   In the C locale (a maximum of one byte per character) the characters of the locale are the ASCII characters:
+   the character classes (and so the complements, -c and -C) hold only those.  In a UTF-8 locale the classes are
+   enumerated over all of Unicode.
+
+ - Complements through a class in a UTF-8 locale.  With -c or -C, string2 is applied to the characters of the
+   complement in order, so what a character is changed to depends on the order of the characters in string2 -- for a
+   class such as [:upper:] or [:lower:], the order in which the characters of the class are listed.  This tr lists them
+   in the order of the code points; the system tr lists them in the order of the collation of the locale, so the
+   results differ (the C locale, where both order the ASCII characters alike, matches).
+
+ - Equivalence classes.  The system tr finds the members of an equivalence class, [=a=], in the collation table; in the
+   C locale it finds the character itself again, so the class is the character twice (and [=a=]b to xy maps a to y).
+   That is copied for the characters 1...255 in the C locale; otherwise a class is the character, plus those that
+   differ from it only by diacritics (when a set is made for deleting or squeezing).
+
+ - Option -i.  An option to take the input from a named file is a feature of this tr that the system tr does not have.
+ */
+
 import CMigration
 
 // for __mb_cur_max
@@ -131,11 +157,12 @@ import Darwin
     if options.dflag && options.sflag {
       // Both deletion and squeeze:
       
+      guard let string2 = options.string2 else { throw CmdErr(1) }
       let delete = try setup(options.string1)
       // FIXME: do I have to set these back?
       options.cflag = false
       options.Cflag = false
-      let squeeze = try setup(options.string2!)
+      let squeeze = try setup(string2)
       
       do {
         var lastch : UnicodeScalar? = nil
@@ -232,7 +259,8 @@ import Darwin
          * pairs.
          */
 
-        var squeeze = { (_ : UnicodeScalar) in false }
+        // the characters to squeeze
+        var squeezeSet = Set<UnicodeScalar>()
         var map : [UnicodeScalar : UnicodeScalar] = [:]
         var defaultMap : UnicodeScalar?
         var carray = [UnicodeScalar]()
@@ -250,8 +278,7 @@ import Darwin
                 let ch = s1.lastch!.properties.uppercaseMapping.unicodeScalars.first!
                 map[s1.lastch!] = ch
                 if (options.sflag && ch.properties.isUppercase) {
-                  let k = squeeze
-                  squeeze = { $0 == ch || k($0) }
+                  squeezeSet.insert(ch)
                 }
                 
                 if try !s1.next() {
@@ -272,8 +299,7 @@ import Darwin
                 let ch = s1.lastch!.properties.lowercaseMapping.unicodeScalars.first!
                 map[s1.lastch!] = ch
                 if options.sflag && ch.properties.isLowercase {
-                  let k = squeeze
-                  squeeze = { $0 == ch || k($0) }
+                  squeezeSet.insert(ch)
                 }
                 if try !s1.next() {
                   break endloop;
@@ -289,9 +315,7 @@ import Darwin
             } else {
               map[s1.lastch!]=s2.lastch
               if options.sflag {
-                let k = squeeze
-                let j = s2.lastch!
-                squeeze = { $0 == j || k($0) }
+                squeezeSet.insert(s2.lastch!)
               }
             }
             let _ = try s2.next()
@@ -315,25 +339,26 @@ import Darwin
           s2.str = Substring(s2.originalStr)
 //          s2 = STR(options.string2!)
           s2.state = .normal
+          // (nothing is added to the map above this value but the entry for the count itself)
+          let highest = Int32(bitPattern: map.keys.map { $0.value }.max() ?? 0)
           for cnt in 0 ..< Int32.max{
             if options.Cflag && !iswrune(cnt) {
               continue
             }
-            let ucnt = UnicodeScalar(UInt32(cnt))!
+            // (the surrogates are not characters)
+            guard let ucnt = UnicodeScalar(UInt32(cnt)) else { continue }
             if map[ucnt] == nil {
               if try s2.next() {
                 map[ucnt] = s2.lastch
                 if options.sflag {
-                  let k = squeeze
-                  let j = s2.lastch!
-                  squeeze = { $0 == j || k($0) }
+                  squeezeSet.insert(s2.lastch!)
                 }
               }
             } else {
               map[ucnt] = ucnt
             }
             if (s2.state == .eos || s2.state == .infinite) &&
-                cnt >= map.keys.max()!.value {
+                cnt >= highest {
               break
             }
           }
@@ -365,9 +390,7 @@ import Darwin
              * so fill string2 again to not miss some.
              */
             if options.sflag {
-              let k = squeeze
-              let j = s2.lastch!
-              squeeze = { $0 == j || k($0) }
+              squeezeSet.insert(s2.lastch!)
             }
           }
         }
@@ -383,7 +406,7 @@ import Darwin
               for ch in chx.unicodeScalars {
                 let ch2 = !options.Cflag || iswrune(Int32(ch.value)) ?
                 map[ch, default: defaultMap ?? ch] : ch
-                if lastch != ch2 || !squeeze(ch) {
+                if lastch != ch2 || !squeezeSet.contains(ch2) {
                   lastch = ch2
                   print(ch2, terminator: "")
                 }
@@ -393,11 +416,8 @@ import Darwin
           else {
             for try await chx in options.input.characters {
               for ch in chx.unicodeScalars {
-                if let ch2 = !options.Cflag || iswrune(Int32(ch.value)) ? map[ch] : ch {
-                  print(String(ch2), terminator: "")
-                } else {
-                  print(String(ch), terminator: "")
-                }
+                let ch2 = !options.Cflag || iswrune(Int32(ch.value)) ? map[ch, default: defaultMap ?? ch] : ch
+                print(String(ch2), terminator: "")
               }
             }
             
@@ -467,13 +487,14 @@ import Darwin
           fatalError("unknown string class")
       }
     }
-    if options.Cflag {
-      fatalError("Cflag not implemented")
-     // cs.insert(charactersIn: ...type rune...)
-    }
     if options.cflag || options.Cflag {
       let k = cs
-      cs = { !k($0) }
+      if options.Cflag {
+        // the complement holds only the characters of the locale
+        cs = { iswrune(Int32(bitPattern: $0.value)) && !k($0) }
+      } else {
+        cs = { !k($0) }
+      }
     }
     return cs
   }
@@ -500,6 +521,12 @@ private extension UnicodeScalar {
     }
 }
 
+/// Whether the value is a character of the locale (the C locale has only the ASCII characters; the others have all
+/// the Unicode scalars).
 func iswrune(_ c: Int32) -> Bool {
-  fatalError("not yet implemented")
+  if c < 0 { return false }
+  if Darwin.___mb_cur_max() > 1 {
+    return c < 0x110000 && !(0xD800...0xDFFF).contains(c)
+  }
+  return c < 128
 }

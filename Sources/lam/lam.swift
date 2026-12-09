@@ -34,6 +34,14 @@
  */
 
 
+/*
+ Differences from the system lam:
+ - Input is read as UTF-8 characters, and widths are counted in bytes as the original does; a field that is cut to
+   its maximum width (the max of min.max) is cut at a character boundary, where the system lam cuts in the middle of a
+   multibyte character (which leaves invalid UTF-8).  The test for that (cut_inside_character) is a known issue.
+ - Input that is not valid UTF-8 is an error (the system lam, in the C locale, passes the bytes through).
+ */
+
 import CMigration
 
 let EX_IOERR = 74

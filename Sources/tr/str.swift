@@ -35,7 +35,7 @@
 
 import CMigration
 
-// for __mb_cur_max and wctype
+// for __mb_cur_max
 import Darwin
 
 // Define Character Set Size
@@ -54,7 +54,6 @@ class STR {
   var lastch: UnicodeScalar? = nil // UnicodeScalar(0)
   var cnt: Int = 0
   var cclass: ((UnicodeScalar)->Bool)?
-  var wctypex : Darwin.wctype_t = 0
   var set: [UnicodeScalar] = []
   var equiv: UnicodeScalar?
   var is_octal = false
@@ -105,10 +104,13 @@ class STR {
 
         // Handle Ranges
         if str.first == "-" {
+          let beforeDash = str
           str.removeFirst()
           if genrange() {
             return try next()
           }
+          // not a range after all: the dash is a character of its own
+          str = beforeDash
         }
         return true
       case .range:
@@ -134,7 +136,7 @@ class STR {
         let nw = nextwctype( cnt == 0 ? UnicodeScalar(0) : lastch!)
         cnt += 1
         if nw == nil {
-          lastch = nil
+          // (the last character of the class stays the last character: string2 repeats it)
           cnt = 0
           state = .normal
           return try next()
@@ -163,7 +165,11 @@ class STR {
         return true
       case .equiv:
         cnt += 1
-        if cnt == 1 {
+        // as in the system tr, in the C locale the characters of the equivalence class include the character itself
+        // twice (it is found again in the collation table)
+        let times = (equiv.map { $0.value >= 1 && $0.value < 256 } ?? false) && Darwin.___mb_cur_max() == 1 ? 2 : 1
+        if cnt <= times {
+          lastch = equiv
           return true
         }
         state = .normal
@@ -182,12 +188,12 @@ class STR {
       case ":": // [:class:]
         guard let p = str.firstIndex(of: "]") else { return false }
         guard str[str.index(before: p)] == ":" else {
-          return gotoRepeat()
+          return try gotoRepeat()
         }
         let nstr = str.suffix(from: p).dropFirst()
 
         let k = str.prefix(upTo: p).dropFirst().dropLast()
-        genclass( String(k) )
+        try genclass( String(k) )
         str = nstr
         return true
 
@@ -197,26 +203,26 @@ class STR {
           return false
         }
         if str[str.index(before: p)] != "=" {
-          return gotoRepeat()
+          return try gotoRepeat()
         }
         let nstr = str[...p].dropFirst().dropLast(2)
         if nstr.isEmpty {
-          return gotoRepeat()
+          return try gotoRepeat()
         }
         str = str.dropFirst()
         try genequiv()
         return true
       default:
-        return gotoRepeat()
+        return try gotoRepeat()
     }
 
-    func gotoRepeat() -> Bool {
-      guard let p = str.dropFirst(2).firstIndex(where: { "*]".contains($0) } ) else { return false }
+    // "[\###*n]" or "[#*n]" (the "[" has been taken from the string already)
+    func gotoRepeat() throws(CmdErr) -> Bool {
+      guard let p = str.dropFirst(1).firstIndex(where: { "*]".contains($0) } ) else { return false }
       if str[p] != "*" || !str[p...].contains("]") {
         return false
       }
-      str.removeFirst()
-      genseq()
+      try genseq()
       return true
     }
 
@@ -224,9 +230,11 @@ class STR {
   }
 
   /// Generates a character class.
-  func genclass(_ className : String) {
-    cclass = classes[className]
-    wctypex = Darwin.wctype(className)
+  func genclass(_ className : String) throws(CmdErr) {
+    guard let c = classes[className] else {
+      throw CmdErr(1, "unknown class \(className)")
+    }
+    cclass = c
     //    cclass = CharacterSet(charactersIn: className)
     state = .cclass
     cnt = 0
@@ -353,7 +361,7 @@ class STR {
     return true
   }
 
-  func genseq() {
+  func genseq() throws(CmdErr) {
     var ep: String.Index?
 
     if str.first == "\\" {
@@ -366,12 +374,12 @@ class STR {
         lastch = scalar
         str.removeFirst(clen)
       } else {
-        fatalError("Invalid character sequence")
+        throw CmdErr(1, "misplaced sequence asterisk")
       }
     }
 
     guard str.first == "*" else {
-      fatalError("misplaced sequence asterisk")
+      throw CmdErr(1, "misplaced sequence asterisk")
     }
 
     str.removeFirst()
@@ -393,11 +401,13 @@ class STR {
             if ep != nil && str[ep!] == "]" {
               str = str[str.index(after: ep!)...]
             } else {
-              fatalError("illegal sequence count")
+              throw CmdErr(1, "illegal sequence count")
             }
+          } else {
+            throw CmdErr(1, "illegal sequence count")
           }
         } else {
-          fatalError("illegal sequence count")
+          throw CmdErr(1, "illegal sequence count")
         }
     }
 
@@ -431,7 +441,16 @@ class STR {
         return "\t"
       case "r": str.removeFirst()
         return "\r"
-      default: str.removeFirst()
+      case "a": str.removeFirst()
+        return "\u{7}"
+      case "b": str.removeFirst()
+        return "\u{8}"
+      case "f": str.removeFirst()
+        return "\u{c}"
+      case "v": str.removeFirst()
+        return "\u{b}"
+      default:
+        if !str.isEmpty { str.removeFirst() }
         return (ch ?? "\0").unicodeScalars.first ?? "?"
     }
   }
@@ -454,8 +473,10 @@ class STR {
   /// Return the next character after `ch` (as a Unicode scalar) that satisfies the given class, or nil if none found.
   func nextwctype(_ ch: Unicode.Scalar) -> Unicode.Scalar? {
     var value = ch.value + 1
+    // (the C locale has only the ASCII characters)
+    let last : UInt32 = Darwin.___mb_cur_max() > 1 ? 0x10FFFF : 0x7F
     if let t = cclass {
-      while value <= 0x10FFFF {
+      while value <= last {
         if let scalar = Unicode.Scalar(value) {
           if t(scalar) {
             return scalar

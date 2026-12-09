@@ -36,7 +36,7 @@ SUCH DAMAGE.
 
 import CMigration
 
-// for stat, kqueue, flock, fstatfs, lseek
+// for kqueue and lseek
 import Darwin
 
 extension tail {
@@ -53,15 +53,14 @@ extension tail {
       name = nm
       descriptor = try? FileDescriptor(forReading: name)
       if let descriptor {
-        var st = stat()
-        let n = fstat(descriptor.rawValue, &st)
-        if n != 0 {
+        if let st = try? descriptor.stat() {
+          inode = Int(st.inode.rawValue)
+          dev_t = Int(st.deviceID.rawValue)
+          nlink = st.linkCount
+        } else {
           try? descriptor.close()
           self.descriptor = nil
         }
-        inode = Int(st.st_ino)
-        dev_t = Int(st.st_dev)
-        nlink = Int(st.st_nlink)
       }
 
     }
@@ -73,75 +72,100 @@ extension tail {
   }
     
   // Reads and prints file content based on the given style and offset
-  func forward(_ fp : FileDescriptor, _ filename : String) async throws {
+  func forward(_ fp : FileDescriptor, _ filename : String) throws {
+    let regular = fp.isRegularFile
+    let off = Int(options.off)
 
-    
-    var offset = options.off
-    
     switch options.style {
       case .FBYTES:
-        fatalError("not yet implemented")
-/*        if offset == 0 { break }
-        if try FileWrapper.init(url: URL(filePath: filename)).isRegularFile {
-          try fp.seek(toOffset: UInt64(offset))
-        } else {
-          while offset > 0 {
-            let k = try fp.read(upToCount: Int(min(offset,Int64(65536))))
-            if k == nil { break }
-            offset -= Int64(k!.count)
+        if off != 0 {
+          if off < 0 {
+            // (an offset that comes out below zero: from a -b that counts from the start)
+            if regular { throw Errno.invalidArgument }
+            try drain(fp)
+            return
+          }
+          if regular {
+            let size = Int(try fp.seek(offset: 0, from: .end))
+            try fp.seek(offset: Int64(min(off, size)), from: .start)
+          } else {
+            var remaining = off
+            while remaining > 0 {
+              let k = try fp.readUpToCount(min(remaining, 65536))
+              if k.isEmpty { break }
+              remaining -= k.count
+            }
           }
         }
-  */
-      case .FLINES:
-        
-        if offset == 0 { break }
-        while offset > 0 {
-          let ch = try fp.readUpToCount(1)
-          guard ch.count > 0 else { break }
-          if ch[0] == UnicodeScalar("\n").value {
-            offset -= 1
-          }
-        }
-        
-      case .RBYTES:
-        if fp.isRegularFile {
-          let _ = try fp.seek(offset: -offset, from: .end)
 
-          let k = try fp.readUpToCount(Int(offset))
-          try FileDescriptor.standardOutput.write(k)
+      case .FLINES:
+        if off != 0 {
+          // skip lines until the offset-th newline is passed
+          var remaining = off
+          skipping: while true {
+            let k = try fp.readUpToCount(8192)
+            if k.isEmpty { return }
+            for (i, c) in k.enumerated() where c == UInt8(ascii: "\n") {
+              remaining -= 1
+              if remaining == 0 {
+                emit(k[(i + 1)...])
+                break skipping
+              }
+            }
+          }
+        }
+
+      case .RBYTES:
+        if regular {
+          let size = Int(try fp.seek(offset: 0, from: .end))
+          try fp.seek(offset: size >= off ? Int64(size - off) : 0, from: .start)
+        } else if off == 0 {
+          try drain(fp)
+          return
         } else {
-          // Read the last `offset` bytes using a wrap-around buffer
-          try bytes(fp, filename, offset)
+          emit(try lastBytes(fp, off)[...])
+          return
         }
 
       case .RLINES:
-
-        if fp.isRegularFile {
-          if options.off == 0 {
+        if regular {
+          if off == 0 {
             try fp.seek(offset: 0, from: .end)
           } else {
-            try await rlines(fp, filename, options)
+            try rlines(fp, filename, off)
           }
+        } else if off == 0 {
+          try drain(fp)
+          return
         } else {
-          try await lines(fp, filename, options)
+          emit(try lastLines(fp, off)[...])
+          return
         }
+
       default:
         break
     }
-    
-    // Print file contents from current position
-/*    while (ch = getc(fp)) != EOF {
-      if putchar(ch) == EOF {
-        oerr()
-      }
-    }
-*/
-    // FIXME: do I need this?
-//    fsync(FileDescriptor.standardOutput.rawValue)
+
+    // Print file contents from the current position
+    try copyRest(fp)
   }
-  
-  // Reads and prints the last `offset` lines of the file
-  func rlines(_ fp: FileDescriptor, _ filename: String, _ options : CommandOptions) async throws {
+
+  /// Copies what is left of the file to the standard output
+  func copyRest(_ fp : FileDescriptor) throws {
+    while true {
+      let k = try fp.readUpToCount(65536)
+      if k.isEmpty { break }
+      emit(k[...])
+    }
+  }
+
+  /// Reads (and discards) what is left of the input
+  func drain(_ fp : FileDescriptor) throws {
+    while !(try fp.readUpToCount(65536)).isEmpty { }
+  }
+
+  // Positions a regular file at the start of its last `wanted` lines
+  func rlines(_ fp: FileDescriptor, _ filename: String, _ wanted : Int) throws {
     /*
      * Using mmap on network filesystems can frequently lead
      * to distress, and even on local file systems other processes
@@ -155,71 +179,39 @@ extension tail {
      * just print the whole file.
      */
 
-    let size : Int = try Int(fp.seek(offset: 0, from: .end))
+    let size = Int(try fp.seek(offset: 0, from: .end))
     guard size > 0 else { return }
-    
-    // FIXME: should it be LOCK_EX ?
-    if 0 != flock(fp.rawValue, Darwin.LOCK_SH) {
+
+    do {
+      try fp.lock(exclusive: false)
+    } catch {
       throw CmdErr(1, "failed to lock file \(filename)")
     }
-    
+    defer { try? fp.unlock() }
+
     let blksize = 8192
-    let wanted = options.off
     var found = 0
-    var offset : Int = roundup(size - 1, blksize)
-
-    try fp.seek(offset: -1, from: .end)
-    let lastc = try fp.readUpToCount(1)
-
-    // find the `\n` at the right distance from the end.
-    while offset > 0 {
-      offset -= blksize
-      try fp.seek(offset: Int64(offset), from: .start)
-
-      let length = min(blksize, Int(size) - 1 - Int(offset))
-      let buf = try fp.readUpToCount(length)
-      guard buf.count > 0 else {
-        ierr(filename)
-        return
+    var start = 0
+    var end = size - 1       // the last character is not examined
+    search: while end > 0 {
+      let begin = max(0, end - blksize)
+      try fp.seek(offset: Int64(begin), from: .start)
+      let buf = try fp.readUpToCount(end - begin)
+      guard buf.count == end - begin else {
+        throw CmdErr(1, "short read")
       }
-      
-      var n : Int?
-      for i in stride(from: buf.count - 1, through: 0, by: -1) {
-        if buf[i] == UInt8(ascii: "\n") {
-          found += 1
-          if found == wanted { n = i; break }
+      for i in stride(from: buf.count - 1, through: 0, by: -1) where buf[i] == UInt8(ascii: "\n") {
+        found += 1
+        if found == wanted {
+          start = begin + i + 1
+          break search
         }
       }
-      
-      if let n, found == wanted {
-        offset += n + 1
-        break
-      }
+      end = begin
     }
-
-    // seek to the right place to be, then read forward from there.
-    try fp.seek(offset: Int64(offset), from: .start)
-
-    var i = 0
-    for try await line in fp.bytes.lines /* dropFirst(Int(offset)). */ {
-      i += 1
-      if (i >= found + (offset == 0 ? 1 : 0)) && lastc != [10] {
-        print(line, terminator: "")
-      } else {
-        print(line)
-      }
-    }
-/*
-    while let line =  fgets(buffer, Int(fileStats.st_blksize), fp) {
-      print(String(cString: line), terminator: "")
-    }
-  */
-
-    // Annotating `flock` with `Darwin` refers to the struct, not the fn
-    flock(fp.rawValue, Darwin.LOCK_UN)
+    try fp.seek(offset: Int64(start), from: .start)
   }
-  
-  
+
   func show(_ fp : FileDescriptor) async throws -> Bool {
 
     while true {
@@ -232,7 +224,7 @@ extension tail {
        }
        */
       if dd.count == 0 { break }
-      try FileDescriptor.standardOutput.write(dd)
+      emit(dd[...])
     }
     // FIXME: if there is a file error, remove it from the list -- but keep the place in case it starts working again
 //    fsync(FileDescriptor.standardOutput.rawValue)
@@ -257,9 +249,7 @@ extension tail {
     action = Action.USE_KQUEUE
     for (n, fi) in files.enumerated() {
       guard let fp = fi.descriptor else { continue }
-      var sf = statfs()
-      if fstatfs(fp.rawValue, &sf) == 0 &&
-          (sf.f_flags & UInt32(MNT_LOCAL)) == 0 {
+      if let fsm = try? FileSystemMetadata(for: fp), !fsm.flags.contains(.LOCAL) {
         action = .USE_SLEEP;
         return (-1, [])
       }
@@ -301,10 +291,10 @@ extension tail {
       active = true
       
       if options.vflag || (!options.qflag && files.count > 1) {
-        print("==> \(fi.name) <==")
+        printfn(fi.name, false)
       }
       
-      try await forward(fi.descriptor!, fi.name)
+      try forward(fi.descriptor!, fi.name)
     }
     
     if (!options.Fflag && !active) { return }

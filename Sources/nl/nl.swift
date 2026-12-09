@@ -33,6 +33,14 @@
   POSSIBILITY OF SUCH DAMAGE.
  */
 
+/*
+ Differences from the system nl:
+ - The regular expressions of the -b p, -f p and -h p styles are Swift Regex (not POSIX basic regular expressions), so
+   `(a|b)` and `+` are not as in the system nl: two tests are known issues until the regular expression pass.
+ - Input is read as UTF-8 characters, and input that is not valid UTF-8 is an error (the system nl, in the C locale,
+   passes the bytes through).
+ */
+
 import CMigration
 
 @main final class nl : ShellCommand {

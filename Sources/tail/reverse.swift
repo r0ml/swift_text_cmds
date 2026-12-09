@@ -36,11 +36,8 @@ SUCH DAMAGE.
 
 import CMigration
 
-// for stat and mmap
-import Darwin
-
 extension tail {
-  
+
   /*
    * reverse -- display input in reverse order by line.
    *
@@ -48,18 +45,18 @@ extension tail {
    * files by bytes, lines or the whole file.
    *
    * BYTES  display N bytes
-   *  REG  mmap the file and display the lines
-   *  NOREG  cyclically read characters into a wrap-around buffer
+   *  REG  read the file and display the lines
+   *  NOREG  keep the last N bytes of the input
    *
    * LINES  display N lines
-   *  REG  mmap the file and display the lines
-   *  NOREG  cyclically read lines into a wrap-around array of buffers
+   *  REG  read the file and display the lines
+   *  NOREG  keep the last N lines of the input
    *
    * FILE    display the entire file
-   *  REG  mmap the file and display the lines
-   *  NOREG  cyclically read input into a linked list of buffers
+   *  REG  read the file and display the lines
+   *  NOREG  read the input and display the lines
    */
-  func reverse(_ fp : FileDescriptor, _ fn : String) async throws {
+  func reverse(_ fp : FileDescriptor, _ fn : String) throws {
     if (options.style != .REVERSE && options.off == 0) {
       return;
     }
@@ -67,252 +64,112 @@ extension tail {
     if fp.isRegularFile {
       try r_reg(fp, fn, options)
     }  else {
-      let off = options.off
+      let off = Int(options.off)
+      if off < 0 {
+        // (a -b from the start comes out below zero)
+        throw CmdErr(1, "failed to allocate memory: Cannot allocate memory")
+      }
       switch options.style {
         case .FBYTES, .RBYTES:
-          try bytes(fp, fn, off);
+          var (k, total) = try lastBytesAndTotal(fp, off)
+          if total < off {
+            // as in the system tail, when the input is shorter than the byte count the first line is lost
+            if let nl = k.firstIndex(of: UInt8(ascii: "\n")) {
+              k = Array(k[(nl + 1)...])
+            } else {
+              k = []
+            }
+          }
+          reverseLines(k, .REVERSE, 0)
         case .FLINES, .RLINES:
-          try await lines(fp, fn, options)
+          let k = try lastLines(fp, off)
+          reverseLines(k, .REVERSE, 0)
         case .REVERSE:
-          try await r_buf(fp, fn);
+          try r_buf(fp, fn)
         default:
           break
       }
     }
   }
-  
-  struct mapinfo {
-    var mapoff: Int64
-    var maxoff : Int64
-    var maplen : UInt
-    var start : UnsafePointer<UInt8>?
-    var fd : Int32
-  };
 
   /*
    * r_reg -- display a regular file in reverse order by line.
    */
   func r_reg(_ fp : FileDescriptor, _ fn : String, _ options : CommandOptions) throws {
-
-    let k = try mmapFileReadOnly(at: FilePath(fn))
-    
-    var curoff = k.endIndex-1
-    var off = options.off
-
-// FIXME: for large falues of options.off, this could consumes a lot of memory
-    if options.style == .RBYTES {
-      let fp = k[k.endIndex.advanced(by: -min(Int(off), k.count))..<k.endIndex-1]
-      let m = fp.split(separator: 10, omittingEmptySubsequences: false).reversed()
-      for mm in m {
-        if let j = try? IEncoding.utf8.toString(Array(mm)) {
-          print(j)
-        } else {
-          let k = try! IEncoding.latin1.toString(Array(mm))
-          print(k)
-        }
-
-      }
-      return
+    let size = Int(try fp.seek(offset: 0, from: .end))
+    if size == 0 { return }
+    try fp.seek(offset: 0, from: .start)
+    var data = [UInt8]()
+    data.reserveCapacity(size)
+    while true {
+      let k = try fp.readUpToCount(65536)
+      if k.isEmpty { break }
+      data.append(contentsOf: k)
     }
+    reverseLines(data, options.style, Int(options.off))
+  }
 
-    while curoff >= k.startIndex {
-      // FIXME: when .RBYTES, shouldn't search all the way back to a newline
-      // if the available bytes are smaller than the line.
-
-      if let t = k.lastIndex(of: 10, before: curoff) {
-        let l = k[t.advanced(by: 1)..<curoff]
-        // try FileDescriptor.standardOutput.write(contentsOf: l)
-
-        if (options.style == .RLINES) {
-          off-=1
-        }
-
-        print( String(decoding: l, as: UTF8.self) )
-        curoff = t
-
-        if (off == 0 && options.style != .REVERSE) {
-          /* Avoid printing anything below. */
-          curoff = 0;
-          break;
-        }
-
-        
-        
-      } else {
-        let l = k[k.startIndex..<curoff]
-        print( String(decoding: l, as: UTF8.self) )
-        break
-      }
-    }
-    
-    let size = try fp.seek(offset: 0, from: .end)
-    if 0 == size {
-      return
-    }
-
+  /// Prints the lines of `data` in reverse order (each with the newline that ends it).  For the styles that limit
+  /// the output, `off` is the number of bytes or lines to show: as it is in the original, a line of which only the
+  /// end is wanted is shown as far as it goes.
+  func reverseLines(_ data : [UInt8], _ style : STYLE, _ off : Int) {
+    if data.isEmpty { return }
+    var off = off
     /*
-    
-    let map = mapinfo(mapoff: off_t(size), maxoff: off_t(size), maplen: 0, start : nil, fd : fp.fileDescriptor)
-
-    /*
-     * Last char is special, ignore whether newline or not. Note that
+     * Last char is special, ignore whether newline or not.  Note that
      * size == 0 is dealt with above, and size == 1 sets curoff to -1.
      */
-    var curoff = size - 2
-    var lineend = size
-    var off = options.off
-    
-    while (curoff >= 0) {
-      if (curoff < map.mapoff ||
-          curoff >= (map.mapoff + Int64(map.maplen))) {
-        if (maparound(&map, curoff) != 0) {
-          ierr(fn);
-          return;
-        }
-      }
-      var i = Int64(curoff) - map.mapoff
+    var curoff = data.count - 2
+    var lineend = data.count
+
+    while curoff >= 0 {
+      var i = curoff
       while i >= 0 {
-        if (options.style == .RBYTES && off == 0) {
-          break;
+        if style == .RBYTES {
+          off -= 1
+          if off == 0 { break }
         }
-        off -= 1
-        if (map.start![Int(i)] == "\n".first!.asciiValue!) {
-          break;
-        }
+        if data[i] == UInt8(ascii: "\n") { break }
         i -= 1
       }
-      /* `i' is either the map offset of a '\n', or -1. */
-      curoff = UInt64(map.mapoff + i);
-      if (i < 0) {
-        continue;
-      }
+      /* `i' is either the offset of a '\n', or -1. */
+      curoff = i
+      if i < 0 { continue }
 
       /* Print the line and update offsets. */
-      if (mapprint(&map, curoff + 1, lineend - curoff - 1) != 0) {
-        ierr(fn);
-        return;
-      }
-      lineend = curoff + 1;
+      emit(data[(curoff + 1)..<lineend])
+      lineend = curoff + 1
       curoff -= 1
 
-      if (options.style == .RLINES) {
-        off-=1
+      if style == .RLINES {
+        off -= 1
       }
 
-      if (off == 0 && options.style != .REVERSE) {
+      if off == 0 && style != .REVERSE {
         /* Avoid printing anything below. */
         curoff = 0
         break
       }
     }
-    if (curoff < 0 && mapprint(&map, 0, lineend) != 0) {
-      ierr(fn);
-      return;
+    if curoff < 0 {
+      emit(data[0..<lineend])
     }
-    if (map.start != nil && (munmap(UnsafeMutableRawPointer(mutating: map.start)!, map.maplen) != 0)) {
-      ierr(fn);
-    }
-     */
   }
-  
-  
-  
-  
-  
-  
-  
+
   /*
    * r_buf -- display a non-regular file in reverse order by line.
    *
-   * This is the function that saves the entire input, storing the data in a
-   * doubly linked list of buffers and then displays them in reverse order.
-   * It has the usual nastiness of trying to find the newlines, as there's no
-   * guarantee that a newline occurs anywhere in the file, let alone in any
-   * particular buffer.  If we run out of memory, input is discarded (and the
-   * user warned).
+   * The whole input is read and then displayed in reverse order.
    */
-  
-  func r_buf(_ fp: FileDescriptor, _ filename: String) async throws {
-
-    var lns : [String] = []
-    for try await line in fp.bytes.lines {
-      lns.append(line)
+  func r_buf(_ fp: FileDescriptor, _ filename: String) throws {
+    var data = [UInt8]()
+    while true {
+      let k = try fp.readUpToCount(65536)
+      if k.isEmpty { break }
+      data.append(contentsOf: k)
     }
-    
-     // Print the buffers in reverse order
-    for line in lns.reversed() {
-      print(line)
-    }
+    // (the system tail shows nothing for an input of a single character)
+    if data.count == 1 { return }
+    reverseLines(data, .REVERSE, 0)
   }
-}
-
-extension Array {
-  func lastIndex(of byte: Element, before index: Index? = nil) -> Int? where Element: Equatable {
-      let si = (index ?? self.endIndex)
-      
-    guard si > self.startIndex, si <= self.endIndex else {
-          return nil
-      }
-      
-      for i in stride(from: si-1, through: 0, by: -1) {
-          if self[i] == byte {
-              return i
-          }
-      }      
-      return nil
-  }
-}
-
-extension UnsafeRawBufferPointer {
-  func lastIndex(of byte: UInt8, before index: Int? = nil) -> Int? {
-      let si = (index ?? self.endIndex)
-      
-    guard si > self.startIndex, si <= self.endIndex else {
-          return nil
-      }
-      
-      for i in stride(from: si-1, through: 0, by: -1) {
-          if self[i] == byte {
-              return i
-          }
-      }
-      return nil
-  }
-}
-
-
-
-/// Memory-maps a file read-only and returns its contents as an `UnsafeRawBufferPointer`.
-public func mmapFileReadOnly(at path: FilePath) throws -> UnsafeRawBufferPointer {
-    // Open file
-    let fd = try FileDescriptor.open(path, .readOnly)
-
-    // Get file size
-  let statBuf = try path.stat()
-//  var statBuf = Darwin.stat()
-//    let statResult = path.string.withCString { cPath in
-//        stat(cPath, &statBuf)
-//    }
-
-//    if statResult != 0 {
-//        try? fd.close()
-//        throw Errno(rawValue: errno)
-//    }
-
-    let size = statBuf.size
-    guard size > 0 else {
-        try? fd.close()
-      if size < 0 { throw Errno.invalidArgument }
-      return UnsafeRawBufferPointer(start: nil, count: 0)
-    }
-
-    // Map file into memory
-  let addr = Darwin.mmap(nil, Int(size), Darwin.PROT_READ, Darwin.MAP_PRIVATE, fd.rawValue, 0)
-    try fd.close() // Safe to close after mmap
-
-  guard addr != Darwin.MAP_FAILED else {
-    throw Errno(rawValue: Darwin.errno)
-    }
-
-    return UnsafeRawBufferPointer(start: addr, count: Int(size) )
 }

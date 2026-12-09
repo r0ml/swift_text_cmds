@@ -38,6 +38,15 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system sed:
+ - The regular expressions are still the POSIX ones of Darwin (regcomp and regexec), and the number of bytes per
+   character of the locale (___mb_cur_max) is still queried from Darwin: both wait for the regular expression pass and
+   for an API in CMigration.
+ - In the C locale input is read as Latin-1 characters and written back out as UTF-8, so non-ASCII bytes are written
+   double-encoded (the system sed passes the bytes through).  This is not fixed yet.
+ */
+
 import CMigration
 
 // for regex options

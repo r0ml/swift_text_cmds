@@ -36,11 +36,20 @@
  * SUCH DAMAGE.
  */
 
+/*
+ Differences from the system uniq:
+ - Lines are read as UTF-8 characters, so -s counts characters where the system uniq, in the C locale, counts bytes
+   (lines that differ in a multibyte character can be found equal after -s skips it: the test skip_characters is a
+   known issue), and -i compares by Unicode lowercasing.  Input that is not valid UTF-8 is an error (the system uniq,
+   in the C locale, passes the bytes through).
+ - A -f or -s count of the obsolete forms (-N and +N) is converted before the options are read, as the system does.
+ */
+
 import CMigration
 
 @main final class uniq : ShellCommand {
 
-  var usage : String = "Not yet implemented"
+  var usage : String = "usage: uniq [-cdiu] [-D[septype]] [-f fields] [-s chars] [input [output]]"
   
   var long_opts : [LongOption] = [
     .init("all-repeated", .optional_argument),
@@ -63,6 +72,9 @@ import CMigration
   }
 
   var options : CommandOptions!
+
+  /// Where the lines go: the standard output, or the file named as the second argument
+  var out : FileDescriptor = .standardOutput
 
   enum Dflag {
     case DF_NONE
@@ -115,13 +127,13 @@ import CMigration
           if let n = Int(v) {
             options.numfields = n
           } else {
-            throw CmdErr(1, "field skip value: \(v)")
+            errx(1, "field skip value is invalid: \(v)")
           }
         case "s", "skip-chars":
           if let n = Int(v) {
             options.numchars = n
           } else {
-            throw CmdErr(1, "character skip value is \(v)")
+            errx(1, "character skip value is invalid: \(v)")
           }
         case "u", "unique":
           options.uflag = true
@@ -141,15 +153,26 @@ import CMigration
   
   func runCommand() async throws(CmdErr) {
     do {
-      
+      let input : FileDescriptor
       if options.args.count == 0 || options.args[0] == "-" {
-        for try await line in FileDescriptor.standardInput.bytes.lines {
-          doLine(line)
-        }
+        input = FileDescriptor.standardInput
       } else {
-        for try await line in try FileDescriptor(forReading: options.args[0]).bytes.lines {
-          doLine(line)
+        do {
+          input = try FileDescriptor(forReading: options.args[0])
+        } catch {
+          throw CmdErr(1, "\(options.args[0]): \(error)")
         }
+      }
+      if options.args.count > 1 {
+        do {
+          out = try FileDescriptor(forWriting: options.args[1])
+        } catch {
+          throw CmdErr(1, "\(options.args[1]): \(error)")
+        }
+      }
+      // (each line keeps the newline that ends it: the last line of the input may not have one)
+      for try await line in input.bytes.lines(true) {
+        doLine(line)
       }
       doLine(nil)
       
@@ -158,8 +181,13 @@ import CMigration
     }
   }
   
+  /// The line without the newline that ends it
+  func bare(_ line : String) -> String {
+    line.hasSuffix("\n") ? String(line.dropLast()) : line
+  }
+
   func skip(_ line : String) -> String {
-    var lx = Substring(line)
+    var lx = Substring(bare(line))
     for _ in 0..<options.numfields {
       lx = lx.drop { $0.isWhitespace }
       lx = lx.drop { !$0.isWhitespace }
@@ -169,7 +197,7 @@ import CMigration
   }
   
   func convert(_ line : String) -> String {
-    var linex : String = line
+    var linex : String = bare(line)
     if options.numfields > 0 || options.numchars > 0 {
       linex = skip(line)
     }
@@ -177,16 +205,17 @@ import CMigration
     return options.iflag ? linex.lowercased() : linex
   }
   
-  func show(_ s : String) {
-    if options.cflag {
-      print( "%4ld ".cFormat(repeats+1) + s)
-    } else {
-      print(s)
-    }
-    // FIXME: Do I need this?
-//    fflush(stdout)
+  /// Writes a line as it was read (with its newline, if it had one); with -c, after its count
+  func show(_ s : String, count : Int? = nil) {
+    let line = options.cflag ? "%4ld ".cFormat(count ?? (repeats+1)) + s : s
+    try? out.writeAll(Array(line.utf8))
   }
   
+  /// A blank line between groups of lines (it never has a count)
+  func separator() {
+    try? out.writeAll([UInt8(ascii: "\n")])
+  }
+
   var tprev : String? = nil
   var prevline : String? = nil
   var ff = true
@@ -228,11 +257,11 @@ import CMigration
       if options.Dflag != .DF_NONE {
         if repeats == 0 {
           if options.Dflag == .DF_PRESEP {
-            show("")
+            separator()
           }
-          show(prevline!)
+          show(prevline!, count: 1)
         }
-        if let thisline { show(thisline) }
+        if let thisline { show(thisline, count: repeats + 2) }
       } else if options.dflag && !options.cflag {
         if repeats == 0 {
           show(prevline!)
@@ -241,8 +270,8 @@ import CMigration
       repeats += 1
     } else {
       // If different, print; set previous to new value.
-      if options.Dflag == .DF_POSTSEP && repeats > 0 {
-        show("")
+      if options.Dflag == .DF_POSTSEP && repeats > 0 && thisline != nil {
+        separator()
       }
       if !options.cflag && options.Dflag == .DF_NONE && !options.dflag && !options.uflag {
         if let thisline { show(thisline) }

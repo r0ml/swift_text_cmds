@@ -33,6 +33,16 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system rev:
+ - Input is read as bytes and reversed by Unicode scalar (not by grapheme cluster).  On input that is not valid UTF-8
+   the reversed valid prefix of the line is written (nothing if there is none), `rev: NAME: Illegal byte sequence`
+   is reported, the exit status is 1, and that input is abandoned.  (The system rev in the C locale passes the bytes
+   through.)
+ - Messages are prefixed with the short program name; the system rev uses the path the program was invoked by
+   (the test for the usage message is a known issue for that reason).
+ */
+
 import CMigration
 
 @main final class rev : ShellCommand {
