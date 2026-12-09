@@ -30,11 +30,53 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system vis:
+ - The classes of characters (alphanumeric, space, control) are Swift's, where the system vis uses the functions of the
+   C library; in the C locale they are the ASCII characters (as the system's are) and in a locale with wide characters
+   they are Unicode's.  The locale is asked with ___mb_cur_max(), which still needs an API in CMigration.
+ - As in the system vis, characters of more than one byte are encoded a byte at a time (the system does not treat them as
+   printable), and bytes that are not valid UTF-8 are encoded as they are; the output of -n is the bytes read.
+ */
+
 import CMigration
 
+// for ___mb_cur_max (whether the locale has characters beyond ASCII)
 import Darwin
 
 let MB_CUR_MAX = 4
+
+// The classes of characters of the locale: in the C locale (one byte per character) these are the ASCII characters;
+// in the locales that have more, the characters of Unicode.
+private var hasWideCharacters : Bool { Darwin.___mb_cur_max() > 1 }
+
+private func isAlnum(_ v : UInt32) -> Bool {
+  if v < 128 { return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5a) || (v >= 0x61 && v <= 0x7a) }
+  guard hasWideCharacters, let s = Unicode.Scalar(v) else { return false }
+  return Character(s).isLetter || Character(s).isNumber
+}
+
+private func isSpace(_ v : UInt32) -> Bool {
+  if v < 128 { return v == 0x20 || (v >= 0x09 && v <= 0x0d) }
+  guard hasWideCharacters, let s = Unicode.Scalar(v) else { return false }
+  return s.properties.isWhitespace
+}
+
+private func isCntrl(_ v : UInt32) -> Bool {
+  if v < 128 { return v < 0x20 || v == 0x7f }
+  guard hasWideCharacters, let s = Unicode.Scalar(v) else { return false }
+  return s.properties.generalCategory == .control
+}
+
+private func isGraphASCII(_ v : UInt32) -> Bool {
+  v >= 0x21 && v <= 0x7e
+}
+
+private func isWGraph(_ v : UInt32) -> Bool {
+  if v < 128 { return isGraphASCII(v) }
+  guard hasWideCharacters, let s = Unicode.Scalar(v) else { return false }
+  return s.iswgraph
+}
 
 @main final class vis : ShellCommand {
   
@@ -88,14 +130,13 @@ let MB_CUR_MAX = 4
   
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
-    let supportedFlags = "bcde:F:fhlMmNnoSstw"
+    let supportedFlags = "bce:F:fhlMmNnoSstw"
     let go = BSDGetopt(supportedFlags)
     
     while let (k, v) = try go.getopt() {
       switch k {
         case "b" : options.eflags.insert(.NOSLASH)
         case "c" : options.eflags.insert(.CSTYLE)
-        case "d": options.debug += 1
         case "e" : options.extra = v
         case "F":
           if let foldwidth = Int(v),
@@ -145,6 +186,8 @@ let MB_CUR_MAX = 4
     return options
   }
   
+  var rval = 0
+
   func runCommand() async throws(CmdErr) {
     if options.args.isEmpty {
       await process(fileHandle: FileDescriptor.standardInput)
@@ -153,10 +196,23 @@ let MB_CUR_MAX = 4
         do {
           await process(fileHandle: try FileDescriptor(forReading: f))
         } catch(let e) {
-          warn("\(e)")
+          warnx("\(f): \(e)")
+          rval = 1
         }
       }
     }
+    if rval != 0 { throw CmdErr(rval) }
+  }
+
+  // The output is bytes (with -n the bytes of the input are passed through, which are not always UTF-8)
+  var outbuf : [UInt8] = []
+  func emit(_ s : String) {
+    outbuf.append(contentsOf: Array(s.utf8))
+    if outbuf.count > 65536 { flushOutput() }
+  }
+  func flushOutput() {
+    try? FileDescriptor.standardOutput.writeAll(outbuf)
+    outbuf.removeAll(keepingCapacity: true)
   }
   
   var col = 0
@@ -238,7 +294,7 @@ let MB_CUR_MAX = 4
   }
 
   func process(fileHandle: FileDescriptor) async {
-    var last : Character = "\n"
+    var last : Character = "\0"
 
     let decoder = Utf8FallbackDecoder(fileHandle.bytes)
     do {
@@ -264,8 +320,9 @@ let MB_CUR_MAX = 4
       fatalError("failed to read character:  \(e)")
     }
     if (options.fold && last != "\n") {
-      print(options.eflags.contains(.MIMESTYLE) ? "=\n" : "\\\n", terminator: "")
+      emit(options.eflags.contains(.MIMESTYLE) ? "=\n" : "\\\n")
     }
+    flushOutput()
 
 
   }
@@ -273,10 +330,16 @@ let MB_CUR_MAX = 4
   func handleChar(_ thischar : VisChar, _ readahead : VisChar?) -> Character {
     var buff = ""
     if options.none {
-      buff.append(thischar.char)
-      if thischar.char == "\\" {
-        buff.append("\\")
+      // the bytes as they were read (each is a column, for folding; a backslash is doubled)
+      // (a backslash, doubled, is one unit; the bytes of a character of more than one are each one)
+      let units : [[UInt8]] = thischar.char == "\\" ? [[UInt8(ascii: "\\"), UInt8(ascii: "\\")]] : thischar.utf8Bytes.map { [$0] }
+      for u in units {
+        if options.fold {
+          col = foldit(String(String.UnicodeScalarView(u.map { UnicodeScalar($0) })), col, options.foldwidth, options.eflags)
+        }
+        outbuf.append(contentsOf: u)
       }
+      return thischar.char == "\\" ? "\\" : thischar.char
     } else if options.markeol && thischar.char == "\n" {
       // handle -l flag
       if !options.eflags.contains(.NOSLASH) {
@@ -299,12 +362,24 @@ let MB_CUR_MAX = 4
        */
       /* Treat EOF as a NUL char. */
       var cerr : Int32 = 0
-      buff = mystrsenvisx([thischar, readahead ?? .raw(0)], options.eflags, options.extra ?? "", &cerr)
+      // (the bytes of a character of more than one are each escaped, and folded, on their own)
+      let pieces : [VisChar] = thischar.utf8Bytes.count > 1 ? thischar.utf8Bytes.map { VisChar.raw($0) } : [thischar]
+      var written = ""
+      for (i, piece) in pieces.enumerated() {
+        let following = i + 1 < pieces.count ? pieces[i + 1] : (readahead ?? .raw(0))
+        buff = mystrsenvisx([piece, following], options.eflags, options.extra ?? "", &cerr)
+        if options.fold {
+          col = foldit(buff, col, options.foldwidth, options.eflags)
+        }
+        emit(buff)
+        written = buff
+      }
+      return written.last!
     }
     if options.fold {
       col = foldit(buff, col, options.foldwidth, options.eflags)
     }
-    print(buff, terminator: "")
+    emit(buff)
     return buff.last!
   }
   
@@ -331,7 +406,7 @@ let MB_CUR_MAX = 4
             col = col + 1
         }
         if (col > (max - 2)) {
-          print(flags.contains(.MIMESTYLE) ? "=\n" : "\\\n", terminator: "")
+          emit(flags.contains(.MIMESTYLE) ? "=\n" : "\\\n")
           col = 0;
           continue again
         }
@@ -597,7 +672,17 @@ let MB_CUR_MAX = 4
   func do_hvis(_ c : VisChar, _ flags : visOptions, _ nextc : VisChar, _ extra : String) -> String
   {
     let cc = c.char.unicodeScalars.first!.value
-    if Darwin.iswalnum(Darwin.wint_t(cc)) != 0
+    // (a character of more than one byte is escaped byte by byte)
+    if c.utf8Bytes.count > 1 || c.rawByte != nil {
+      return c.utf8Bytes.map { b in
+        var d = "%"
+        let hex = "0123456789abcdef"
+        d.append(hex[hex.index(hex.startIndex, offsetBy: Int(b >> 4))])
+        d.append(hex[hex.index(hex.startIndex, offsetBy: Int(b & 0xf))])
+        return d
+      }.joined()
+    }
+    if isAlnum(cc)
         /* safe */
         || "$-_.+!*'(),".contains(c.char)
     {
@@ -620,11 +705,21 @@ let MB_CUR_MAX = 4
   {
     let cc = c.char.unicodeScalars.first!.value
     var dst = ""
+    // (a character of more than one byte is escaped byte by byte)
+    if c.utf8Bytes.count > 1 || c.rawByte != nil {
+      for b in c.utf8Bytes {
+        dst.append("=")
+        let hex = "0123456789ABCDEF"
+        dst.append(hex[hex.index(hex.startIndex, offsetBy: Int(b >> 4))])
+        dst.append(hex[hex.index(hex.startIndex, offsetBy: Int(b & 0xf))])
+      }
+      return dst
+    }
     if (c.char != "\n" &&
         /* Space at the end of the line */
-        (((Darwin.iswspace(wint_t(cc)) != 0) && (nextc.char == "\r" || nextc.char == "\n")) ||
+        (((isSpace(cc)) && (nextc.char == "\r" || nextc.char == "\n")) ||
          /* Out of range */
-         ((Darwin.iswspace(wint_t(cc)) == 0) && (cc < 33 || (cc > 60 && cc < 62) || cc > 126)) ||
+         ((!isSpace(cc)) && (cc < 33 || (cc > 60 && cc < 62) || cc > 126)) ||
          /* Specific char to be escaped */
          "#$@[\\]^`{|}~".contains(c.char))) {
       dst.append("=")
@@ -653,7 +748,7 @@ let MB_CUR_MAX = 4
     let iswextra = extra.contains(c.char)
 
     if (!iswextra && (ISGRAPH(flags, c.char)
-                      || iswwhite(flags, c.char)
+                      || (c.rawByte == nil && iswwhite(flags, c.char))
                       || (flags.contains(.SAFE)
                           && iswsafe(c.char)))) {
       return String(c.char)
@@ -707,14 +802,15 @@ let MB_CUR_MAX = 4
           break;
         default:
           let cc = Character(UnicodeScalar(c))
-          if ISGRAPH(flags, cc) {
+          // (an octal digit cannot be written after a backslash: it would be read as an octal escape)
+          if ISGRAPH(flags, cc) && !"01234567".contains(cc) {
             return "\\\(cc)"
           }
       }
     }
     var dst = ""
     var cc = c
-    if (iswextra || ((cc & 0x7f) == 0x20) || flags.contains(.OCTAL)) {
+    if (iswextra || ((cc & 0x7f) == 0x20) || flags.contains(.OCTAL) || cc == 0) {
       dst.append("\\")
       dst.append( Character( UnicodeScalar( UInt8(((cc >> 6) & 0x3) + 0x30 ))))
       dst.append( Character( UnicodeScalar( UInt8(((cc >> 3) & 0x7) + 0x30 ))))
@@ -729,7 +825,7 @@ let MB_CUR_MAX = 4
         dst.append("M")
       }
       
-      if ((Darwin.iswcntrl(Darwin.wint_t(cc))) != 0) {
+      if isCntrl(UInt32(cc)) {
         dst.append("^")
         if (cc == 0x7f) {
           dst.append("?")
@@ -755,14 +851,14 @@ let MB_CUR_MAX = 4
     if !flags.contains(.NOLOCALE) && c.unicodeScalars.first!.value > 0x7f {
       return false
     }
-    return 0 !=
-    (flags.contains(.NOLOCALE) && !"01234567".contains(c) ? /* isgraph_l(c, LC_C_LOCALE */ Darwin.isgraph( Int32(c.unicodeScalars.first!.value) ) : iswgraph( Darwin.wint_t(c.unicodeScalars.first!.value) ))
+    return
+    (flags.contains(.NOLOCALE) && !"01234567".contains(c) ? /* isgraph_l(c, LC_C_LOCALE */ isGraphASCII(c.unicodeScalars.first!.value) : isWGraph(c.unicodeScalars.first!.value))
   }
   
   func iswwhite(_ flags : visOptions, _ c : Character) -> Bool {
     let cc = c.unicodeScalars.first!.value
     return c == " " || c == "\t" || c == "\n" ||
-    (!flags.contains(.NOLOCALE) && cc > 0x7f && (Darwin.iswspace(Darwin.wint_t(cc)) != 0))
+    (!flags.contains(.NOLOCALE) && cc > 0x7f && isSpace(cc))
   }
   
   func iswsafe(_ c : Character) -> Bool {

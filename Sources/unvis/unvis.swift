@@ -32,6 +32,13 @@
  */
 
 
+/*
+ Differences from the system unvis:
+ - The input is read as UTF-8 characters, so input that is not valid UTF-8 (the raw bytes 0x80...0xFF that the
+   system unvis passes through) stops the program (the failing read is in CMigration); a test for it is a known issue.
+   What an escape stands for (\\ddd, \\M-x, %xx, =XX, &name;) is a byte, and is written as that byte.
+ */
+
 import CMigration
 
 // copied from vis.swift
@@ -70,7 +77,7 @@ struct visOptions : OptionSet {
 
 @main final class unvis : ShellCommand {
   
-  var usage : String = "Usage: %s [-e] [-Hh | -m] [file...]"
+  var usage : String = "Usage: unvis [-e] [-Hh | -m] [file...]"
   
   struct CommandOptions {
     var eflags : visOptions = []
@@ -96,8 +103,8 @@ struct visOptions : OptionSet {
     }
     options.args = go.remaining
     
-    if options.eflags.contains(.MIMESTYLE) && (options.eflags.contains(.HTTP1866) || options.eflags.contains(.HTTP1866)) {
-      throw CmdErr(1, "Can't mix -m wth -h and/or -H")
+    if options.eflags.contains(.MIMESTYLE) && (options.eflags.contains(.HTTP1866) || options.eflags.contains(.HTTPSTYLE)) {
+      throw CmdErr(1, "Can't mix -m with -h and/or -H")
     }
     
     return options
@@ -121,38 +128,62 @@ struct visOptions : OptionSet {
   
   func process(_ fh : FileDescriptor, _ filename: String, _ eflags: visOptions) async throws(CmdErr) {
     var offset = 0
-//    var c: Int32
-//    var ret: Int32
     var state : (n: Int, state: unvis.state) = (0, state.S_GROUND)
     var outc: Character = "\0"
+    var obuf : [UInt8] = []
+
+    /// What a decoded character is: a byte (what \ddd, \M-x, %xx and the like stand for), not a Unicode scalar.
+    func emit(byte c : Character) {
+      let v = c.unicodeScalars.first!.value
+      if v < 256 {
+        obuf.append(UInt8(v))
+      } else {
+        obuf.append(contentsOf: Array(String(c).utf8))
+      }
+    }
+    func flush() {
+      try? FileDescriptor.standardOutput.writeAll(obuf)
+      obuf.removeAll(keepingCapacity: true)
+    }
+    defer { flush() }
     
     do {
-      for try await c in fh.characters {
-        offset += 1
-//      again:
-        let cc = c.unicodeScalars.first!.value
-        let uu = UnicodeScalar(cc)!
-        let ret = unvis(&outc, uu, &state, eflags)
-        switch ret {
-          case .VALID:
-            print(outc, terminator: "")
-          case .VALIDPUSH:
-            print(outc, terminator: "")
-            offset -= 1
-            continue
-          case .SYNBAD:
-            var se = FileDescriptor.standardError
-            print("\(filename): offset: \(offset): can't decode", to: &se)
-            state = (0, .S_GROUND)
-          case .ZERO, .NOCHAR:
-            break
-          default:
-            fatalError("bad return value (\(ret)), can't happen")
+      for try await chx in fh.characters {
+        // (a Character can be several scalars: a carriage return and the newline after it are one)
+        for uu in chx.unicodeScalars {
+          offset += 1
+          again: while true {
+            let wasGround = state.state == .S_GROUND
+            let ret = unvis(&outc, uu, &state, eflags)
+            switch ret {
+              case .VALID:
+                if wasGround {
+                  // a character that was not encoded
+                  obuf.append(contentsOf: Array(String(uu).utf8))
+                } else {
+                  emit(byte: outc)
+                }
+              case .VALIDPUSH:
+                emit(byte: outc)
+                // the character that ended the sequence is looked at again
+                continue again
+              case .SYNBAD:
+                flush()
+                warnx("\(filename): offset: \(offset): can't decode")
+                state = (0, .S_GROUND)
+              case .ZERO, .NOCHAR:
+                break
+              default:
+                fatalError("bad return value (\(ret)), can't happen")
+            }
+            break again
+          }
         }
+        if obuf.count > 65536 { flush() }
       }
       
       if unvis(&outc, "\0", &state, eflags.union(._END)) == .VALID {
-        print(outc, terminator: "")
+        emit(byte: outc)
       }
       
     } catch(let e) {
@@ -551,27 +582,26 @@ struct visOptions : OptionSet {
         fallthrough
         
       case .S_STRING:
-        let ia = Int(cp.unicodeScalars.first!.value)   // index in the array
+        var ia = Int(cp.unicodeScalars.first!.value)   // index in the array
         let _is = astate.n  // index in the string
-        var lc : Character = "\0"
-        if _is > 0 {
-          let x = nv[ia].0.index(nv[ia].0.startIndex, offsetBy: _is-1)
-          lc = nv[ia].0[x]  // last character
+        // the character of a name at a position (a name ends with the character 0)
+        func nameChar(_ i : Int, _ k : Int) -> Character {
+          let n = Array(nv[i].0)
+          return k < n.count ? n[k] : "\0"
         }
+        let lc : Character = _is == 0 ? "\0" : nameChar(ia, _is - 1)  // last character
         
-        let uuc = uc == ";" ? "\0" : uc
+        let uuc = uc == ";" ? "\0" : uc  // the end of the string
         
-        for i in ia..<nv.count {
-          let jj = nv[i]
-          let x = jj.0.index(jj.0.startIndex, offsetBy: _is-1)
-          if _is != 0 && jj.0[x] != lc {
+        while ia < nv.count {
+          if _is != 0 && nameChar(ia, _is - 1) != lc {
+            astate = (0, .S_GROUND)
+            return .SYNBAD
+          }
+          if nameChar(ia, _is) == uuc {
             break
           }
-          let kk = nv[ia]
-          let y = kk.0.index(kk.0.startIndex, offsetBy: _is)
-          if (kk.0[y] == uuc) {
-            break
-          }
+          ia += 1
         }
         
         if ia == nv.count {
@@ -596,7 +626,8 @@ struct visOptions : OptionSet {
           break
         }
         let cpn = cp.unicodeScalars.first!.value
-        cp = Character(UnicodeScalar(cpn + (cpn * 10) + (uc.unicodeScalars.first!.value - 0x30))!)
+        // (as the original does, on a char: the value wraps around)
+        cp = Character(UnicodeScalar((cpn + (cpn * 10) + (uc.unicodeScalars.first!.value - 0x30)) & 0xff)!)
         return .NOCHAR
         
       default:

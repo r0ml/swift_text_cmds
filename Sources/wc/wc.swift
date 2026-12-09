@@ -32,6 +32,15 @@
 
  */
 
+/*
+ Differences from the system wc: none known in the counts (checked, in the C and en_US.UTF-8 locales, with valid and
+ invalid UTF-8, an incomplete character at the end of the input, NULs and the white space of Unicode).
+ - The command still uses libxo (xo_emit and the like, with the C standard output and error), `errno` for the warnings, and
+   ___mb_cur_max() to ask the locale; the last needs an API in CMigration, the first two are libxo's way of working.
+ - What a multibyte character is (-m) is decoded here (as UTF-8) rather than by mbrtowc, and what white space is (-w)
+   is Swift's rather than iswspace's: in the C locale only the ASCII characters count.
+ */
+
 import CMigration
 import Atomics
 
@@ -134,7 +143,7 @@ import libxo
     if xo_finish() < 0 {
       throw CmdErr( 1, "stdout")
     }
-    exit(errors == 0 ? 0 : 1)
+    if errors != 0 { throw CmdErr(1) }
   }
   
   func show_cnt(file : String, linect : UInt, wordct : UInt, charct : UInt, llct : UInt) {
@@ -160,7 +169,10 @@ import libxo
       xo_emit_hv(xop, " {:long-lines/%7ju/%ju}", llct);
     }
     if (file != "stdin") {
-      xo_emit_hv(xop, " {:filename/\(file)}\n");
+      // (the name is an argument: a name with a "/" in it would be taken for the parts of the field)
+      file.withCString { name in
+        _ = xo_emit_hv(xop, " {:filename/%s}\n", name)
+      }
     }
     else {
       xo_emit_hv(xop, "\n");
@@ -173,7 +185,6 @@ import libxo
   
   func cnt(xfile : String?) -> Bool {
 //    var buf = Data(capacity: Int(MAXBSIZE))
-    var sb = stat()
     //     var mbs = mbstate_t()
     // const char *p;
     var linect : UInt = 0, wordct : UInt = 0, charct : UInt = 0,
@@ -211,18 +222,20 @@ import libxo
        * just stat it.
        */
       if (!options.doline && !options.dolongline) {
-        if (fstat(fh.rawValue, &sb) != 0) {
+        do {
+          let sb = try fh.stat()
+          if (sb.type == .regular) {
+            reset_siginfo();
+            charct = UInt(sb.size)
+            show_cnt(file: file, linect: linect, wordct: wordct, charct: charct, llct: llct);
+            tcharct += charct;
+            try? fh.close()
+            return false
+          }
+        } catch {
           xo_warn("\(file): fstat")
           try? fh.close()
           return true
-        }
-        if (S_ISREG(sb.st_mode)) {
-          reset_siginfo();
-          charct = UInt(sb.st_size)
-          show_cnt(file: file, linect: linect, wordct: wordct, charct: charct, llct: llct);
-          tcharct += charct;
-          try? fh.close()
-          return false
         }
       }
       /*
@@ -281,65 +294,64 @@ import libxo
           return true
         }
         
-        len = UInt(buf.count)
-        let rem = buf.withUnsafeBytes { (pp : UnsafeRawBufferPointer) in
-          var wch : wchar_t = Int32(UnicodeScalar("?").value)
-          var p = pp.baseAddress!.assumingMemoryBound(to: UInt8.self)
-          while (len > 0) {
-            if siginfo.load(ordering: .relaxed) {
-              show_cnt(file: file, linect: linect, wordct: wordct, charct: charct, llct: llct);
-            }
-            var clen : Int
-            if (!options.domulti || mbcm == 1) {
-              clen = 1;
-              wch = Int32(p.pointee)
-            } else {
-              clen = mbrtowc(&wch, p, Int(len), nil)
-              if (clen == 0) {
-              clen = 1;
-            } else
-              if (clen == -1) {
-              if (!warned) {
-                errno = EILSEQ;
-                xo_warn(file)
-                warned = true;
-              }
-              clen = 1;
-              wch = Int32(p.pointee)
-            } else if (clen == -2) {
-              return len
-              break;
-            }
+        var i = 0
+        while i < buf.count {
+          if siginfo.load(ordering: .relaxed) {
+            show_cnt(file: file, linect: linect, wordct: wordct, charct: charct, llct: llct);
           }
-            charct += 1
-            if (wch != UnicodeScalar("\n").value) {
-              tmpll += 1
+          var clen : Int
+          var wch : UInt32
+          if (!options.domulti || mbcm == 1) {
+            clen = 1;
+            wch = UInt32(buf[i])
+          } else {
+            switch decodeCharacter(buf, i) {
+              case .character(let v, let n):
+                wch = v
+                clen = n
+              case .invalid:
+                if (!warned) {
+                  errno = EILSEQ;
+                  xo_warn(file)
+                  warned = true;
+                }
+                clen = 1;
+                wch = UInt32(buf[i])
+              case .incomplete:
+                // the rest of the character comes with the next of the input
+                wch = 0
+                clen = 0
             }
-            len -= UInt(clen)
-            p += clen
-            if (wch == UnicodeScalar("\n").value) {
-              if (tmpll > llct) {
-                llct = tmpll
-              }
-              tmpll = 0
-              linect += 1
-            }
-            if (iswspace(wch) != 0) {
-              gotsp = true;
-            } else if (gotsp) {
-              gotsp = false;
-              wordct += 1
-            }
+            if clen == 0 { break }
           }
-          return 0
-          
+          charct += 1
+          if (wch != UnicodeScalar("\n").value) {
+            tmpll += 1
+          }
+          i += clen
+          if (wch == UnicodeScalar("\n").value) {
+            if (tmpll > llct) {
+              llct = tmpll
+            }
+            tmpll = 0
+            linect += 1
+          }
+          if isSpace(wch) {
+            gotsp = true;
+          } else if (gotsp) {
+            gotsp = false;
+            wordct += 1
+          }
         }
-        buf = buf.suffix(Int(rem))
+        buf = Array(buf[i...])
         
       }
+      // (what is left at the end is the start of a character that was cut short)
+      let incomplete = !buf.isEmpty
       reset_siginfo();
       if (options.domulti && mbcm > 1) {
-        if (mbrtowc(nil, nil, 0, nil) == -1 && !warned) {
+        if incomplete && !warned {
+          errno = EILSEQ
           xo_warn(file);
         }
       }
@@ -378,7 +390,7 @@ func siginfo_handler(_ sig : Int) {
 }
 
 func reset_siginfo() {
-  signal(SIGINFO, SIG_DFL);
+  Signal.information.install(.default)
   siginfo.store(false, ordering: .relaxed)
 }
 
@@ -399,3 +411,47 @@ func xo_emit_hv(_ xop : OpaquePointer?, _ fmt : String, _ args : CVarArg...) -> 
   }
 }
 
+
+
+/// What a character of the input is: a valid one (and how many bytes it is), or one that is not valid, or the start of
+/// one that is cut short by the end of what has been read.
+enum DecodedCharacter {
+  case character(UInt32, Int)
+  case invalid
+  case incomplete
+}
+
+/// Decodes the UTF-8 character at an index of the bytes (as mbrtowc does in a UTF-8 locale).
+func decodeCharacter(_ b : [UInt8], _ i : Int) -> DecodedCharacter {
+  let b0 = b[i]
+  if b0 < 0x80 { return .character(UInt32(b0), 1) }
+  let n : Int
+  var lo : UInt8 = 0x80, hi : UInt8 = 0xBF   // the range of the second byte
+  switch b0 {
+    case 0xC2...0xDF: n = 2
+    case 0xE0: n = 3; lo = 0xA0
+    case 0xE1...0xEC, 0xEE...0xEF: n = 3
+    case 0xED: n = 3; hi = 0x9F
+    case 0xF0: n = 4; lo = 0x90
+    case 0xF1...0xF3: n = 4
+    case 0xF4: n = 4; hi = 0x8F
+    default: return .invalid
+  }
+  var v = UInt32(b0) & (n == 2 ? 0x1F : n == 3 ? 0x0F : 0x07)
+  for k in 1..<n {
+    if i + k >= b.count { return .incomplete }
+    let c = b[i + k]
+    let (l, h) = k == 1 ? (lo, hi) : (UInt8(0x80), UInt8(0xBF))
+    if c < l || c > h { return .invalid }
+    v = (v << 6) | UInt32(c & 0x3F)
+  }
+  return .character(v, n)
+}
+
+/// Whether a character is white space (in the C locale, only the ASCII ones are: the locale is queried the way the rest
+/// of the command does)
+func isSpace(_ v : UInt32) -> Bool {
+  if v < 128 { return v == 0x20 || (v >= 0x09 && v <= 0x0d) }
+  guard ___mb_cur_max() > 1, let s = Unicode.Scalar(v) else { return false }
+  return s.properties.isWhitespace
+}
