@@ -76,6 +76,10 @@ class grepDoer {
     var off : Int = -1
     // FIXME: maybe Data?
     var dat : String = ""
+    /// The line was read byte by byte (as Latin-1), not as UTF-8: its bytes are written out as they were read
+    var latin1 : Bool = false
+    /// The number of bytes of the line (without its end)
+    var bytes : Int { latin1 ? dat.unicodeScalars.count : dat.utf8.count }
     var file : String
     var line_no : Int = 0
   }
@@ -343,6 +347,8 @@ class grepDoer {
       return false
     }
     
+    // (the standard input is named by the label)
+    if fnx == "-" { f.name = options.label }
     myParsec = parsec(f: f)
     myMprintc = mprintc()
 
@@ -370,7 +376,7 @@ class grepDoer {
     if myMprintc.printmatch && (options.Aflag != 0 || options.Bflag != 0 || options.mflag || options.nflag) {
       myParsec.cntlines = true
     }
-    let mcount = options.mcount
+    mcount = options.mcount
     
     var lines = 0
     while lines == 0 || !(options.lflag || options.qflag) {
@@ -384,7 +390,7 @@ class grepDoer {
       myParsec.matches = []
       myParsec.lnstart = myParsec.ln.dat.startIndex
       myParsec.ln.boff = 0
-      myParsec.ln.off += myParsec.ln.dat.count + 1
+      myParsec.ln.off += myParsec.ln.bytes + 1
       
       /* XXX TODO: Grab a chunk */
       if let pld = f.grep_fgetln(&myParsec, options) {
@@ -448,10 +454,10 @@ class grepDoer {
       print("\(lines)")
     }
     if options.lflag && !options.qflag && lines != 0 {
-      print(fn, terminator: options.nullflag ? "" : "\n")
+      print(fn, terminator: options.nullflag ? "\0" : "\n")
     }
     if options.Lflag && !options.qflag && lines == 0 {
-      print(fn, terminator: options.nullflag ? "" : "\n")
+      print(fn, terminator: options.nullflag ? "\0" : "\n")
     }
     if lines != 0 && !options.cflag && !options.lflag
         && !options.Lflag && options.binbehave == .BIN && f.binary && !options.qflag {
@@ -466,6 +472,10 @@ class grepDoer {
   /// matches.  The matching lines are passed to printline() to display the
   /// appropriate output.
   func procline() throws(CmdErr) -> Bool {
+    // In a locale with wide characters, a line that is not valid UTF-8 does not match a pattern (as with the system grep)
+    if myParsec.ln.latin1 && !myParsec.f.hasNul && Darwin.___mb_cur_max() > 1 && !options.matchall {
+      return false
+    }
     // Null pattern shortcuts.
     if options.matchall {
       if options.xflag && myParsec.ln.dat.count == 0 {
@@ -620,7 +630,18 @@ class grepDoer {
    */
   func grep_printline(_ line : str, _ sep : String) {
     printline_metadata(line, sep);
-    print(line.dat, terminator: String(options.fileeol) )
+    emit(line.dat, line.latin1)
+    print("", terminator: String(options.fileeol))
+  }
+
+  /// Writes text of a line as it was read: the bytes of the characters of a line that was read as Latin-1
+  private func emit(_ text : some StringProtocol, _ latin1 : Bool) {
+    if latin1 {
+      let b = text.unicodeScalars.map { UInt8(truncatingIfNeeded: $0.value) }
+      b.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+    } else {
+      print(text, terminator: "")
+    }
   }
   
   private func printline_metadata(_ line : str, _ sep : String)
@@ -686,18 +707,19 @@ class grepDoer {
          */
         
         if (options.oflag) {
-          myParsec.ln.boff = myParsec.ln.dat.distance(from: myParsec.ln.dat.startIndex, to: match.range.lowerBound) //   match.range.lowerBound
+          let before = myParsec.ln.dat[myParsec.ln.dat.startIndex..<match.range.lowerBound]
+          myParsec.ln.boff = myParsec.ln.latin1 ? before.unicodeScalars.count : before.utf8.count
           printline_metadata(myParsec.ln, sep);
         } else {
           let stp = myParsec.ln.dat[a..<match.range.lowerBound]
-          print(stp, terminator: "") //  match.rm_so - a, 1, stdout);
+          emit(stp, myParsec.ln.latin1)
         }
         if let color = options.color {
           print("\u{1b}[\(color)m\u{1b}[K", terminator: "")
         }
         
         let stp = myParsec.ln.dat[match.output[0].range!]
-        print(stp, terminator: "");
+        emit(stp, myParsec.ln.latin1)
         if (options.color != nil) {
           print("\u{1b}[m\u{1b}[K", terminator: "")
         }
@@ -709,7 +731,7 @@ class grepDoer {
       }
       if (!options.oflag) {
         if ( a < myParsec.ln.dat.endIndex) {
-          print(myParsec.ln.dat[a...], terminator: "")
+          emit(myParsec.ln.dat[a...], myParsec.ln.latin1)
         }
         print("\n", terminator: "");
       }

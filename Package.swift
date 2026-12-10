@@ -43,6 +43,8 @@ let package = Package(
 // .package(name: "CMigration", path: "../CMigration"),
     .package(url: "https://github.com/apple/swift-atomics.git", from: "1.2.0"),
     .package(url: "https://github.com/r0ml/CMigration.git", branch: "main"),
+    // grep reads gzip, bzip2, xz and lzma compressed files through libarchive
+    .package(url: "https://github.com/Lakr233/libarchive.xcframework.git", from: "1.0.2"),
   ],
   targets:
     // Targets are the basic building blocks of a package, defining a module or a test suite.
@@ -65,6 +67,10 @@ func generateTargets() -> [Target] {
     if i == ".DS_Store" { continue}
     if skipForNow.contains(i) { continue }
     var deps : [Target.Dependency] = [.product(name: "CMigration", package: "CMigration")]
+
+      if i == "grep" {
+        deps += [.product(name: "ArchiveKit", package: "libarchive.xcframework")]
+      }
 
       if i == "wc" {
         deps += [.product(name: "xo", package: "libxo"), .product(name: "Atomics", package: "swift-atomics")]

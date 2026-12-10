@@ -32,6 +32,22 @@
  */
 
 
+/*
+ Differences from the system grep:
+ - The regular expressions are Swift's (basic expressions are converted to extended ones by convertBREtoERE), not
+   POSIX ones: a pass to convert them is still to come.  Among the known differences: \< and \> (the start and end
+   of a word) are not understood; -w uses \b at both ends of the pattern; a pattern is not tried again further along
+   a line the way the system does it; backreferences, [[:classes:]] and the like have not been checked.
+ - A line is text in UTF-8 in a locale with wide characters, if it is valid; otherwise (and always in the C locale)
+   each byte is a character, and the line is written out as the bytes it was read from.  In a locale with wide
+   characters, a line that is not valid UTF-8 matches no pattern (as with the system grep), except the empty one.
+   With -w, a byte that is not ASCII counts as a letter (the system's does not in the C locale).
+ - Compressed files (-Z gzip, -J bzip2, -X xz, -M lzma) are read with libarchive, and a file that is not compressed
+   is read as it is, as the system does (but -X and -M fail for it, and so does -J for a pipe).  A file that has the
+   magic number of the format but is not valid data is read as it is, where the system fails.
+ - There is no mmap: --mmap (like -u) is accepted and the file is read as it is.
+ */
+
 import CMigration
 import stdlib_h
 import limits_h
@@ -100,7 +116,7 @@ usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz] [-A num] [-B num] [-C[num]]
 
   var options : CommandOptions!
 
-  let VERSION = "1.0.0 Darwin"
+  let VERSION = "2.6.0-FreeBSD"
 
   // from grep.h
   enum GREP {
@@ -279,235 +295,240 @@ usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz] [-A num] [-B num] [-C[num]]
     
     let go = BSDGetopt_long(flags, long_options, Array(args.dropFirst()) )
     
-    while let (k, v) = try go.getopt_long() {
-      switch k {
-        case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
-          let cc = options.lastc.first?.isNumber == true
+    do throws(CmdErr) {
+      while let (k, v) = try go.getopt_long() {
+        switch k {
+          case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+            let cc = options.lastc.first?.isNumber == true
           
-          // FIXME: how does "newarg" change?
-          if options.newarg || !cc {
-            options.Aflag = 0
-          } else if options.Aflag > LLONG_MAX / 10 - 1 {
-            throw CmdErr(2, "number outside range")
-          }
+            // FIXME: how does "newarg" change?
+            if options.newarg || !cc {
+              options.Aflag = 0
+            } else if options.Aflag > LLONG_MAX / 10 - 1 {
+              throw CmdErr(2, "number outside range")
+            }
 
-          options.Aflag = (options.Aflag * 10) + Int(k)!
-          options.Bflag = options.Aflag
-        case "C", "context":
-          if v.isEmpty {
-            options.Aflag = 2
-            options.Bflag = 2
-            break
-          }
-          fallthrough
-        case "A", "after-context":
-          fallthrough
-        case "B", "before-context":
-          if !v.isEmpty, let l = Int(v) {
-            if l < 0 {
-              throw CmdErr(2, "context argument must be non-negative")
+            options.Aflag = (options.Aflag * 10) + Int(k)!
+            options.Bflag = options.Aflag
+          case "C", "context":
+            if v.isEmpty {
+              options.Aflag = 2
+              options.Bflag = 2
+              break
             }
-            if (k == "A") {
-              options.Aflag = l
-            }
-            else if (k == "B") {
-              options.Bflag = l
+            fallthrough
+          case "A", "after-context":
+            fallthrough
+          case "B", "before-context":
+            if !v.isEmpty, let l = Int(v) {
+              if l < 0 {
+                throw CmdErr(2, "context argument must be non-negative")
+              }
+              if (k == "A" || k == "after-context") {
+                options.Aflag = l
+              }
+              else if (k == "B" || k == "before-context") {
+                options.Bflag = l
+              } else {
+                options.Aflag = l
+                options.Bflag = l
+              }
             } else {
-              options.Aflag = l
-              options.Bflag = l
+              // I prefer 'invalid number'
+              throw CmdErr(2, "Invalid argument -- \(v)")
             }
-          } else {
-            // I prefer 'invalid number'
-            throw CmdErr(2, "Invalid argument -- \(v)")
-          }
-        case "a", "text":
-          options.binbehave = .TEXT
-        case "b", "byte-offset":
-          options.bflag = true
-        case "c", "count":
-          options.cflag = true
-        case "D", "devices":
-          if v.lowercased() == "skip" {
-            options.devbehave = .SKIP
-          } else if v.lowercased() == "read" {
-            options.devbehave = .READ
-          } else {
-            throw CmdErr(2, "unknown --devices option: \(v)")
-          }
-        case "d", "directories":
-          if v.lowercased() == "recurse" {
-//    #ifdef __APPLE__
+          case "a", "text":
+            options.binbehave = .TEXT
+          case "b", "byte-offset":
+            options.bflag = true
+          case "c", "count":
+            options.cflag = true
+          case "D", "devices":
+            if v.lowercased() == "skip" {
+              options.devbehave = .SKIP
+            } else if v.lowercased() == "read" {
+              options.devbehave = .READ
+            } else {
+              throw CmdErr(2, "unknown --devices option: \(v)")
+            }
+          case "d", "directories":
+            if v.lowercased() == "recurse" {
+  //    #ifdef __APPLE__
+              /* rdar://problem/25930963 */
+              if (options.linkbehave == .DEFAULT) {
+                options.linkbehave = .SKIP
+              }
+  //    #endif
+              options.Hflag = true
+              options.dirbehave = .RECURSE
+            } else if v.lowercased() == "skip" {
+              options.dirbehave = .SKIP
+            } else if v.lowercased() == "read" {
+              options.dirbehave = .READ
+            } else {
+              throw CmdErr(2, "unknown --directories option: \(v)")
+            }
+          case "E", "extended-regexp":
+            options.grepbehave = .EXTENDED
+          case "e", "regexp":
+            for token in v.split(separator: "\n", omittingEmptySubsequences: false) {
+              options.patterns.append(String(token))
+            }
+            options.needpattern = false
+          case "F", "fixed-strings":
+            options.grepbehave = .FIXED
+          case "f", "file":
+            try await read_patterns(v, &options)
+            options.needpattern = false
+          case "G", "basic-regexp":
+            options.grepbehave = .BASIC
+          case "H", "with-filename":
+            options.Hflag = true
+          case "h", "no-filename":
+            options.Hflag = false
+            options.hflag = true
+            // FIXME: the original did not recognize -I
+          case "I":
+            options.binbehave = .SKIP
+          case "i", "y", "ignore-case":
+            options.iflag =  true
+  //          options.cflags |= REG_ICASE
+  //    #ifdef __APPLE__
+          case "J", "bz2decompress":
+            options.filebehave = .BZIP
+  //    #endif
+          case "L", "files-without-match":
+            options.lflag = false
+            options.Lflag = true
+          case "l", "files-with-matches":
+            options.Lflag = false
+            options.lflag = true
+          case "m", "max-count":
+            options.mflag = true
+            if let mcount = Int(v), mcount >= 0 {
+              options.mcount = mcount
+            } else {
+              throw CmdErr(2, "invalid number for -m: \(v)")
+            }
+
+  //    #ifdef __APPLE__
+          case "M", "lzma":
+            options.filebehave = .LZMA
+  //    #endif
+          case "n", "line-number":
+            options.nflag = true
+            // FIXME: there is no way to invoke this
+          case "O":
+            options.linkbehave = .EXPLICIT
+          case "o", "only-matching":
+            options.oflag = true
+  //          options.cflags &= ~REG_NOSUB
+            // FIXME: there is no way to invoke this
+          case "p":
+            options.linkbehave = .SKIP
+          case "q", "quiet", "silent":
+            options.qflag = true
+            // FIXME: there is no way to invoke this
+          case "S":
+            options.linkbehave = .READ
+          case "R", "r", "recursive":
+  //    #ifdef __APPLE__
             /* rdar://problem/25930963 */
-            if (options.linkbehave == .DEFAULT) {
+            if options.linkbehave == .DEFAULT {
               options.linkbehave = .SKIP
             }
-//    #endif
-            options.Hflag = true
+  //    #endif
             options.dirbehave = .RECURSE
-          } else if v.lowercased() == "skip" {
-            options.dirbehave = .SKIP
-          } else if v.lowercased() == "read" {
-            options.dirbehave = .READ
-          } else {
-            throw CmdErr(2, "unknown --directories option: \(v)")
-          }
-        case "E", "extended-regexp":
-          options.grepbehave = .EXTENDED
-        case "e", "regexp":
-          for token in v.split(separator: "\n", omittingEmptySubsequences: false) {
-            options.patterns.append(String(token))
-          }
-          options.needpattern = false
-        case "F", "fixed-strings":
-          options.grepbehave = .FIXED
-        case "f", "file":
-          try await read_patterns(v, &options)
-          options.needpattern = false
-        case "G", "basic-regexp":
-          options.grepbehave = .BASIC
-        case "H", "with-filename":
-          options.Hflag = true
-        case "h", "no-filename":
-          options.Hflag = false
-          options.hflag = true
-          // FIXME: the original did not recognize -I
-        case "I":
-          options.binbehave = .SKIP
-        case "i", "y", "ignore-case":
-          options.iflag =  true
-//          options.cflags |= REG_ICASE
-//    #ifdef __APPLE__
-        case "J", "bz2decompress":
-          options.filebehave = .BZIP
-//    #endif
-        case "L", "files-without-match":
-          options.lflag = false
-          options.Lflag = true
-        case "l", "files-with-matches":
-          options.Lflag = false
-          options.lflag = true
-        case "m", "max-count":
-          options.mflag = true
-          if let mcount = Int(v), mcount > 0 {
-            options.mcount = mcount
-          } else {
-            throw CmdErr(2, "invalid number for -m: \(v)")
-          }
-
-//    #ifdef __APPLE__
-        case "M", "lzma":
-          options.filebehave = .LZMA
-//    #endif
-        case "n", "line-number":
-          options.nflag = true
-          // FIXME: there is no way to invoke this
-        case "O":
-          options.linkbehave = .EXPLICIT
-        case "o", "only-matching":
-          options.oflag = true
-//          options.cflags &= ~REG_NOSUB
-          // FIXME: there is no way to invoke this
-        case "p":
-          options.linkbehave = .SKIP
-        case "q", "quiet", "silent":
-          options.qflag = true
-          // FIXME: there is no way to invoke this
-        case "S":
-          options.linkbehave = .READ
-        case "R", "r", "recursive":
-//    #ifdef __APPLE__
-          /* rdar://problem/25930963 */
-          if options.linkbehave == .DEFAULT {
-            options.linkbehave = .SKIP
-          }
-//    #endif
-          options.dirbehave = .RECURSE
-          options.Hflag = true
-        case "s", "no-messages":
-          options.sflag = true
-        case "U", "binary":
-          options.binbehave = .BIN
-        case "u","unix-byte-offsets", "mmap":
-          options.filebehave = .MMAP
-        case "V", "version":
-          let msg = "\(pn) (BSD grep, GNU compatible) \(VERSION)"
-          var fh = FileDescriptor.standardError
-          print(msg, to: &fh)
-          exit(0);
-        case "v", "invert-match":
-          options.vflag = true
-        case "w", "word-regexp":
-          options.wflag = true
-        case "x", "line-regexp":
-          options.xflag = true
-        case "X", "xz":
-          options.filebehave = .XZ
-        case "z", "null-data":
-          options.fileeol = "\0"
-        case "Z":
-          options.filebehave = .GZIP
-//    #endif
-        case "binary-files":
-          if v.lowercased() == "binary" {
+            options.Hflag = true
+          case "s", "no-messages":
+            options.sflag = true
+          case "U", "binary":
             options.binbehave = .BIN
-          } else if v.lowercased() == "without-match" {
-            options.binbehave = .SKIP
-          } else if v.lowercased() == "text" {
-            options.binbehave = .TEXT
-          } else {
-            throw CmdErr(2, "unknown --binary-files option: \(v)")
-          }
-        case "color", "colour":
-          let vv = v.lowercased()
-          if v.isEmpty || vv == "auto" ||
-              vv == "tty" ||
-              vv == "if-tty" {
-            let term = getenv("TERM")
-            if isatty(STDOUT_FILENO) != 0 &&
-                term != nil &&
-                vv != "dumb" {
-              options.color = init_color("01;31")
+          case "u","unix-byte-offsets", "mmap":
+            options.filebehave = .MMAP
+          case "V", "version":
+            let msg = "\(pn) (BSD grep, GNU compatible) \(VERSION)"
+            print(msg)
+            exit(0);
+          case "v", "invert-match":
+            options.vflag = true
+          case "w", "word-regexp":
+            options.wflag = true
+          case "x", "line-regexp":
+            options.xflag = true
+          case "X", "xz":
+            options.filebehave = .XZ
+          case "z", "null-data":
+            options.fileeol = "\0"
+          case "Z", "decompress":
+            options.filebehave = .GZIP
+  //    #endif
+          case "binary-files":
+            if v.lowercased() == "binary" {
+              options.binbehave = .BIN
+            } else if v.lowercased() == "without-match" {
+              options.binbehave = .SKIP
+            } else if v.lowercased() == "text" {
+              options.binbehave = .TEXT
+            } else {
+              throw CmdErr(2, "unknown --binary-files option: \(v)")
             }
-          } else if vv == "always" ||
-                      vv == "yes" ||
-                      vv == "force" {
-            options.color = init_color("01;31")
-          } else if vv != "never" &&
-                      vv != "none" &&
-                      vv !=  "no" {
-            throw CmdErr(2, "unknown --color option: \(v)")
-          }
-//          options.cflags &= ~REG_NOSUB;
-          break;
-        case "label":
-          options.label = v
-        case "line-buffered":
-          options.lbflag = true
-        case "null":
-          options.nullflag = true
-        case "include":
-          options.finclude = true
-          add_fpattern(v, PAT.INCL, &options)
-        case "exclude":
-          options.fexclude = true
-          add_fpattern(v, PAT.EXCL, &options);
-        case "include-dir":
-          options.dinclude = true
-          add_dpattern(v, PAT.INCL, &options);
-        case "exclude-dir":
-          options.dexclude = true
-          add_dpattern(v, PAT.EXCL, &options);
-        case "help", "?":
-          fallthrough
-        default:
-          throw CmdErr(1)
-      }
-      options.lastc = k
+          case "color", "colour":
+            let vv = v.lowercased()
+            if v.isEmpty || vv == "auto" ||
+                vv == "tty" ||
+                vv == "if-tty" {
+              let term = getenv("TERM")
+              if isatty(STDOUT_FILENO) != 0 &&
+                  term != nil &&
+                  vv != "dumb" {
+                options.color = init_color("01;31")
+              }
+            } else if vv == "always" ||
+                        vv == "yes" ||
+                        vv == "force" {
+              options.color = init_color("01;31")
+            } else if vv != "never" &&
+                        vv != "none" &&
+                        vv !=  "no" {
+              throw CmdErr(2, "unknown --color option: \(v)")
+            }
+  //          options.cflags &= ~REG_NOSUB;
+            break;
+          case "label":
+            options.label = v
+          case "line-buffered":
+            options.lbflag = true
+          case "null":
+            options.nullflag = true
+          case "include":
+            options.finclude = true
+            add_fpattern(v, PAT.INCL, &options)
+          case "exclude":
+            options.fexclude = true
+            add_fpattern(v, PAT.EXCL, &options);
+          case "include-dir":
+            options.dinclude = true
+            add_dpattern(v, PAT.INCL, &options);
+          case "exclude-dir":
+            options.dexclude = true
+            add_dpattern(v, PAT.EXCL, &options);
+          case "help", "?":
+            fallthrough
+          default:
+            throw CmdErr(1)
+        }
+        options.lastc = k
 
       
       
-    }
+      }
     
+    } catch {
+      // (a usage error is 2 for grep)
+      throw CmdErr(error.code == 1 ? 2 : error.code, error.message)
+    }
+
     options.args = go.remaining
     
     
@@ -525,7 +546,7 @@ usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz] [-A num] [-B num] [-C[num]]
 
       /* Fail if we don't have any pattern */
     if options.args.count == 0 && options.needpattern {
-      throw CmdErr(1)
+      throw CmdErr(2)
     }
 
       /* Process patterns from command line */
@@ -548,13 +569,19 @@ usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz] [-A num] [-B num] [-C[num]]
           }
           
           if options.grepbehave == .FIXED {
-            options.regexes.append(Regex(verbatim: i).ignoresCase(options.iflag))
+            if options.wflag {
+              // (the string, as a regular expression with no special characters, between word boundaries)
+              let esc = i.map { "\\^$.|?*+()[]{}".contains($0) ? "\\\\" + String($0) : String($0) }.joined()
+              options.regexes.append(try Regex<AnyRegexOutput>("\\b" + esc + "\\b").ignoresCase(options.iflag))
+            } else {
+              options.regexes.append(Regex(verbatim: i).ignoresCase(options.iflag))
+            }
           } else {
             if options.wflag {
               ii = "\\b" + ii + "\\b"
             }
             // Test case wants the word boundary to be `simple`
-            let r = try Regex<AnyRegexOutput>(ii).ignoresCase(options.iflag).wordBoundaryKind(.simple)
+            let r = try Regex<AnyRegexOutput>(ii).ignoresCase(options.iflag).wordBoundaryKind(.simple).anchorsMatchLineEndings()
             options.regexes.append(r)
           }
         } catch(let e) {
