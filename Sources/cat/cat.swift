@@ -33,7 +33,16 @@
  * SUCH DAMAGE.
  */
 
+/*
+ Differences from the system cat:
+ - There are none known.  (As in the system cat, with -v a byte that is not ASCII is shown as M- and the character of the
+   byte with the high bit off, unless the locale has wide characters and the byte is at least 0xA0: then it is copied.)
+ */
+
 import CMigration
+
+// for ___mb_cur_max (whether the locale has characters beyond ASCII)
+import Darwin
 
 @main final class cat : ShellCommand {
 
@@ -103,6 +112,11 @@ import CMigration
   }
 
   func runCommand() async throws(CmdErr) {
+
+    if options.flags.contains(.lflag) {
+      // (a lock on standard output: the system cat fails here when standard output can't be locked)
+      do { _ = try FileDescriptor.standardOutput.lock() } catch { throw CmdErr(1, "stdout: \(error)") }
+    }
 
     let cooked = !options.flags.intersection([.bflag, .eflag, .nflag, .sflag, .tflag, .vflag]).isEmpty
 
@@ -190,7 +204,7 @@ import CMigration
           continue
         }
       } else if options.flags.contains(.vflag) {
-        if (!current.isASCII) && !current.isPrintable {
+        if !current.isASCII && !(Darwin.___mb_cur_max() > 1 && data[0] >= 0xA0) {
           writeToStdout("M-")
           current = Character(UnicodeScalar(data[0] & 0x7f))
         }
@@ -204,11 +218,15 @@ import CMigration
           } else {
             writeToStdout(String(current))
           }
+        } else {
+          // a byte that is copied as it is
+          try? FileDescriptor.standardOutput.writeAll(data)
         }
         prev = current
         continue
       }
-      writeToStdout(String(current))
+      // (the byte as it is: it may be part of a character of more than one byte)
+      try? FileDescriptor.standardOutput.writeAll(data)
       prev = current
     }
   }

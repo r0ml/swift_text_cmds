@@ -72,7 +72,8 @@ extension bintrans {
     }
     
     var outfp : FileDescriptor = FileDescriptor.standardOutput
-    var outFile = "stdout"
+    // (the system names the standard output "(null)" in its messages)
+    var outFile = "(null)"
     if let outp {
       if outp == "-" {
         outfp = FileDescriptor.standardOutput
@@ -80,7 +81,7 @@ extension bintrans {
       else {
 //        let u = URL(filePath: outp)
         do {
-          let xoutfp = try FileDescriptor(forWriting: outp)
+          let xoutfp = try createOutput(outp)
           outFile = outp
           outfp = xoutfp
         } catch(let e) {
@@ -92,7 +93,7 @@ extension bintrans {
     var d = Decoder.init(inFile: inFile, outFile: outFile, inHandle: infp, outHandle: outfp, options: options)
     
     try await decode(&d)
-//    throw CmdErr(1, "")
+    if d.status != 0 { throw CmdErr(Int(d.status), "") }
   }
   
   func parseOptions_decode(_ options : inout CommandOptions, _ bintflag : Bool) throws(CmdErr) {
@@ -213,6 +214,10 @@ extension bintrans {
                 break
               }
             } else {
+              if !buf.hasPrefix("====") {
+                warnx("\(d.inFile): \(d.outFile): error decoding base64 input stream")
+                d.status = 1
+              }
               break
             }
           }
@@ -220,7 +225,7 @@ extension bintrans {
             if let o = uu_decode(buf) {
               try d.outHandle.write(o)
             } else {
-              OUT_OF_RANGE(d.inFile, d.outFile)
+              d.status = OUT_OF_RANGE(d.inFile, d.outFile)
               break
             }
           }
@@ -302,17 +307,31 @@ extension bintrans {
               return
             }
           case .body:
-            let k = try doDecodeBody(buf, d, &leftover)
+            let k = try doDecodeBody(buf, &d, &leftover)
             if !k {
-              state = .footer
+              if d.options.base64 && buf.hasPrefix("====") {
+                // (the line that ends the data is the line "====" that ends the input)
+                doDecodeFooter(buf, &d)
+                state = .header
+                if !d.options.cflag { return }
+              } else {
+                state = .footer
+              }
             }
           case .footer:
-            doDecodeFooter(buf, d)
+            doDecodeFooter(buf, &d)
             state = .header
+            // (only the first file of the input is decoded, unless -c)
+            if !d.options.cflag { return }
         }
       }
       if !foundHeader {
         warnx("\(d.inFile): missing or bad \"begin\" line")
+        d.status = 1
+      }
+      if state != .header {
+        // the input ended before the line that ends it
+        warnx("\(d.inFile): \(d.outFile): short file")
         d.status = 1
       }
     } catch(let e){
@@ -386,7 +405,7 @@ extension bintrans {
     if d.options.oflag {
       do {
         d.outFile = d.options.outFile!
-        d.outHandle = try FileDescriptor(forWriting: d.outFile)
+        d.outHandle = try createOutput(d.outFile)
       } catch(let e) {
         throw CmdErr(1, "\(d.outFile): \(e)")
       }
@@ -468,7 +487,7 @@ extension bintrans {
     }
   }
 
-  func doDecodeBody(_ buf : String, _ d : Decoder, _ leftover : inout String) throws -> Bool {
+  func doDecodeBody(_ buf : String, _ d : inout Decoder, _ leftover : inout String) throws -> Bool {
     if (d.options.base64) {
       let (outp, more) = base64_decode(buf, &leftover)
       if let outp {
@@ -484,7 +503,7 @@ extension bintrans {
         else { try d.outHandle.write(outp) }
         return true
       } else {
-        OUT_OF_RANGE(d.inFile, d.outFile)
+        d.status = OUT_OF_RANGE(d.inFile, d.outFile)
         return false
       }
     }
@@ -505,12 +524,10 @@ extension bintrans {
   }
   */
   
-  func doDecodeFooter(_ buf : String, _ d : Decoder) {
-    if d.options.base64 {
-      checkend(buf, "====", "error decoding base64 input stream", d)
-    } else {
-      checkend(buf, "end", "no \"end\" line", d)
-    }
+  func doDecodeFooter(_ buf : String, _ d : inout Decoder) {
+    let ok = d.options.base64 ? checkend(buf, "====", "error decoding base64 input stream", d)
+                              : checkend(buf, "end", "no \"end\" line", d)
+    if !ok { d.status = 1 }
   }
   
   // FIXME: add this function back in
@@ -557,7 +574,7 @@ extension bintrans {
   }
   
   func OUT_OF_RANGE(_ inFile : String, _ outfile : String) -> Int32 {
-      warnx("\(inFile): \(outfile): character out of range: [0x20-0x60]")
+      warnx("\(inFile): \(outfile): character out of range: [32-96]")
       return 1
   }
   

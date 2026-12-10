@@ -32,132 +32,129 @@
 import CMigration
 
 extension bintrans {
-  
-  func hexval(_ c : Character) -> Int {
-    let x = Array("0123456789ABCDEF")
-    return x.firstIndex(of: c.uppercased().first!)!
+
+  /// Creates (or truncates) an output file as the system does: readable and writable by everybody, as far as the umask allows
+  func createOutput(_ path : String) throws -> FileDescriptor {
+    try FileDescriptor.open(path, .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
   }
+
   
-  func decode_char(_ s : Substring) -> UInt8 {
-    let a = s.prefix(2).uppercased()
-    return UInt8(16 * hexval(a.first!) + hexval(a.last!))
+  private func hexval(_ c : UInt8) -> Int? {
+    switch c {
+      case UInt8(ascii: "0")...UInt8(ascii: "9"): return Int(c) - 48
+      case UInt8(ascii: "A")...UInt8(ascii: "F"): return Int(c) - 55
+      case UInt8(ascii: "a")...UInt8(ascii: "f"): return Int(c) - 87
+      default: return nil
+    }
   }
-  
-  
-  func decode_quoted_printable(_ bodyx : String, _ fpo : FileDescriptor) {
-    var body = Substring(bodyx)
-    while !body.isEmpty {
-      let c = body.removeFirst()
-      switch c {
-        case "=":
-          if body.count < 1 {
-            fpo.write(String(c) )
-          } else
-          if body.prefix(2) == "\r\n" {
-            body = body.dropFirst(2)
-            break
-          } else if body.first == "\n" {
-            body = body.dropFirst()
-            break;
-          } else if body.first == "\r" {
-            body = body.dropFirst()
-            fpo.write("=\r\n")
-//          } else if body.first == "\r" {
-//            fpo.write("=\r\n")
-//            body = body.dropFirst()
-//          } else if body.isEmpty {
-//            fpo.write("=")
-          } else if !"0123456789ABCDEFabcdef".contains(body.first!) {
-            fpo.write(String(c))
-          } else if !"0123456789ABCDEFabcdef".contains(body.dropFirst().first!) {
-            fpo.write(String(c))
-          } else {
-            let d = decode_char(body)
-            body = body.dropFirst(2)
-            try? fpo.write([d])
-          }
-        default:
-          fpo.write(String(c))
+
+  /// A line is a C string for the system qp: it ends at a NUL byte
+  private func cstring(_ line : [UInt8]) -> ArraySlice<UInt8> {
+    if let z = line.firstIndex(of: 0) { return line[..<z] }
+    return line[...]
+  }
+
+  func decode_quoted_printable(_ line : [UInt8], _ fpo : FileDescriptor) {
+    let body = Array(cstring(line))
+    var out = [UInt8]()
+    var i = 0
+    while i < body.count {
+      let c = body[i]
+      i += 1
+      if c != UInt8(ascii: "=") {
+        out.append(c)
+        continue
+      }
+      let rest = body.count - i
+      if rest < 1 {
+        out.append(c)
+      } else if rest >= 2 && body[i] == 13 && body[i + 1] == 10 {
+        i += 2
+      } else if body[i] == 10 {
+        i += 1
+      } else if body[i] == 13 {
+        i += 1
+        out.append(contentsOf: Array("=\r\n".utf8))
+      } else if let h = hexval(body[i]), rest >= 2, let l = hexval(body[i + 1]) {
+        out.append(UInt8(16 * h + l))
+        i += 2
+      } else {
+        out.append(c)
       }
     }
- //   fpo.write("\n")
+    try? fpo.writeAll(out)
   }
-  
+
   func hexstring( _ c : UInt8) -> String {
     let x = Array("0123456789ABCDEF")
     let a = x[ Int(c >> 4) ]
     let b = x[ Int(c & 0x0f) ]
     return String([a,b])
   }
-                  
-  func encode_quoted_printable(_ bodyx : String, _ fpo : FileDescriptor) {
-    
-    var prev = "\0".first!
+
+  func encode_quoted_printable(_ line : [UInt8], _ fpo : FileDescriptor) {
+    let body = Array(cstring(line))
+    var out = [UInt8]()
+    var prev : UInt8 = 0
     var linelen = 0
-    var body = Substring(bodyx)
-    while !body.isEmpty {
-      let c = body.removeFirst()
+    for (i, c) in body.enumerated() {
+      let next : UInt8? = i + 1 < body.count ? body[i + 1] : nil
       if linelen == 75 {
-        fpo.write("=\r\n")
+        out.append(contentsOf: Array("=\r\n".utf8))
         linelen = 0
       }
-      let cc = c.unicodeScalars.first!.value
-      if (cc >= 128 ||
-          c == "=" ||
-          (c == "." && (body.first == "\n" || body.first == "\r"))) {
-        let uu = c.utf8
-        for u in uu {
-          let k = hexstring(u.magnitude)
-          fpo.write("="+k)
-          linelen += 3
-        }
-        linelen -= 1
+      if c >= 128 || c == UInt8(ascii: "=") || (c == UInt8(ascii: ".") && (next == 10 || next == 13)) {
+        out.append(contentsOf: Array(("=" + hexstring(c)).utf8))
+        linelen += 2
         prev = c
-      } else if (cc < 33 && c != "\n") {
-        if ((c == " " || c == "\t") &&
-            body.count > 0 &&
-            (body.first != "\n" && body.first !=
-             "\r")) {
-          fpo.write(String(c))
+      } else if c < 33 && c != 10 {
+        if (c == 32 || c == 9) && next != nil && next != 10 && next != 13 {
+          out.append(c)
           prev = c
         } else {
-          let uu = c.utf8
-          for u in uu {
-            let k = hexstring(u.magnitude)
-            fpo.write( "=" + k)
-            linelen += 2
-          }
-          linelen -= 1
-          prev = "_"
+          out.append(contentsOf: Array(("=" + hexstring(c)).utf8))
+          linelen += 2
+          prev = UInt8(ascii: "_")
         }
-      } else if c == "\n" {
-        if prev == " " || prev == "\t" {
-          fpo.write("=")
+      } else if c == 10 {
+        if prev == 32 || prev == 9 {
+          out.append(UInt8(ascii: "="))
         }
-        fpo.write("\n")
+        out.append(c)
         linelen = 0
-        prev = "\0".first!
+        prev = 0
       } else {
-        fpo.write(String(c))
+        out.append(c)
         prev = c
       }
       linelen += 1
     }
+    try? fpo.writeAll(out)
   }
-  
+
   func qp(_ fp : FileDescriptor, _ fpo : FileDescriptor, _ encode : Bool) async throws(CmdErr)   {
     let codec = encode ? encode_quoted_printable : decode_quoted_printable
-    
+
     do {
-      for try await line in fp.bytes.lines(true) {
-        // (getline(&line, &linecap, fp) > 0)
-        codec(line, fpo);
+      // (a line at a time, with its newline: as the system qp reads with getline)
+      var pending = [UInt8]()
+      while true {
+        let chunk = try fp.readUpToCount(65536)
+        if chunk.isEmpty { break }
+        pending.append(contentsOf: chunk)
+        var start = 0
+        while let nl = pending[start...].firstIndex(of: 10) {
+          codec(Array(pending[start...nl]), fpo)
+          start = nl + 1
+        }
+        pending.removeFirst(start)
       }
+      if !pending.isEmpty { codec(pending, fpo) }
     } catch(let e) {
       throw CmdErr(1, "\(e)")
     }
   }
-  
+
   var qp_usage : String {
     "usage: bintrans qp [-u] [-o outputfile] [file name]"
   }
@@ -196,7 +193,7 @@ extension bintrans {
     var fpo = FileDescriptor.standardOutput
     if let outf = options.outFile {
       do {
-        fpo = try FileDescriptor(forWriting: outf)
+        fpo = try createOutput(outf)
       } catch(let e) {
         throw CmdErr(1,"unable to open \(outf) for output: \(e)")
       }

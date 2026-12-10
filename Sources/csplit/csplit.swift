@@ -49,6 +49,14 @@
  * assumption about the input.
  */
 
+/*
+ Differences from the system csplit:
+ - The regular expressions are Swift's (not POSIX basic regular expressions): this is left for the pass that converts
+   the regular expressions.
+ - Input is read as UTF-8 text: a byte that is not valid UTF-8 is replaced by U+FFFD where the system csplit copies it.
+ - The message for an illegal option is not the system's (which has `X:` in place of the name of the command).
+ */
+
 import CMigration
 import Synchronization
 
@@ -81,24 +89,18 @@ let filesToClean = Mutex<[String]>([])
   var truncofs: Int64 = 0
   var ofp: FileDescriptor!
 
-  var _overfile : AsyncLineReader.AsyncIterator? { // Overflow file for toomuch()
-    didSet {
-      if _overfile == nil {
-        isof = false
-        srcx = origsrcx
-      } else {
-        origsrcx = srcx
-        isof = true
-        srcx = _overfile!
-        //        print("set _overfile")
-      }
-    }
-  }
-
-  var origsrcx : AsyncLineReader.AsyncIterator!
+  /// The input being read: the input file, or an overflow file (the lines that were written to a file and are to be read
+  /// again).  `overFd` is the overflow file that is read (nil for the input), which is cut to `truncofs` when it has been
+  /// read; the sources that were being read when an overflow began wait in `suspended`.
   var srcx : AsyncLineReader.AsyncIterator!
+  var overFd : FileDescriptor?
+  var suspended : [(src: AsyncLineReader.AsyncIterator, fd: FileDescriptor?, truncofs: Int64)] = []
 
-  var isof : Bool = false
+  /// A line that is read again, as the first line of the next file
+  var pushback : String?
+
+  /// Whether the end of the input has been read (as with the system csplit, which then makes no file for the rest of it)
+  var inputEnded = false
 
   // A repetition count used with patterns.
   var reps = 0
@@ -119,7 +121,7 @@ let filesToClean = Mutex<[String]>([])
           options.prefix = v
         case "n":
           guard let num = Int(v), num > 0 else {
-            throw CmdErr(1, "\(v): bad suffix length")
+            errx(1, "\(v): bad suffix length")
           }
           options.sufflen = num
         default: throw CmdErr(1)
@@ -149,18 +151,17 @@ let filesToClean = Mutex<[String]>([])
 
     // Open the input file.
     if infn == "-" {
-      origsrcx = FileDescriptor.standardInput.bytes.lines.makeAsyncIterator()
+      srcx = FileDescriptor.standardInput.bytes.lines(true).makeAsyncIterator()
       // Use standard input.
       infn = "stdin"
     } else {
 
       do {
-        origsrcx = try FileDescriptor(forReading: infn ).bytes.lines.makeAsyncIterator()
+        srcx = try FileDescriptor(forReading: infn ).bytes.lines(true).makeAsyncIterator()
       } catch {
-        throw CmdErr(1, "Cannot open file \(infn)")
+        throw CmdErr(1, "\(infn): \(error)")
       }
     }
-    srcx = origsrcx
 
     if !options.kflag {
       doclean.withLock { $0 = true }
@@ -183,8 +184,6 @@ let filesToClean = Mutex<[String]>([])
 
     var exprs = options.args
 
-    var carryover : String? = nil
-
     // Create files based on supplied patterns
     while nfiles < maxfiles-1,
           !exprs.isEmpty {
@@ -195,10 +194,10 @@ let filesToClean = Mutex<[String]>([])
         let repss = exprs.removeFirst()
         let rs = repss.dropFirst()
         if rs.last == "}",
-           let r = Int(rs.dropLast()) {
+           let r = Int(rs.dropLast()), r >= 0 {
           reps = r
         } else {
-          throw CmdErr(1, "\(repss): bad repetition count")
+          throw CmdErr(1, "\(rs): bad repetition count")
         }
       } else {
         reps = 0
@@ -207,7 +206,7 @@ let filesToClean = Mutex<[String]>([])
       // Dispatch the expression to the appropriate handler.
       if expr.first == "/" || expr.first == "%" {
         repeat {
-          try await do_rexp(expr: expr, &carryover)
+          try await do_rexp(expr: expr)
           reps -= 1
         } while reps >= 0 && nfiles < maxfiles - 1
       } else if expr.first?.isNumber == true {
@@ -217,25 +216,28 @@ let filesToClean = Mutex<[String]>([])
       }
     }
 
-    try await restOfFile(carryover)
+    try await restOfFile()
   }
 
     /// Copy the rest of the input into a new file.
 
-  func restOfFile(_ prevline : String?) async throws(CmdErr) {
+  func restOfFile() async throws(CmdErr) {
     // FIXME: need to check that there is more data to read
     //    if feof(inFile) {
 
-    ofp = try newfile()
-    if let prevline {
-      print(prevline, to: &ofp)
+    // (when the input has all been read, there is no file for what is left of it)
+    if inputEnded && pushback == nil && overFd == nil {
+      doclean.withLock { $0 = false }
+      return
     }
+    let first = try await getLine()
+    ofp = try newfile()
 
     do {
+      if let first { try ofp.writeAll(Array(first.utf8)) }
       while true {
-        guard let p = try await srcx.next() else { break }
-        lineno += 1
-        print(p, to: &ofp)
+        guard let p = try await getLine() else { break }
+        try ofp.writeAll(Array(p.utf8))
       }
 
       if !options.sflag {
@@ -273,48 +275,48 @@ let filesToClean = Mutex<[String]>([])
       nfiles += 1
       return fp
     } catch {
-      throw CmdErr(1, "Cannot open file \(currfile): \(error)")
+      throw CmdErr(1, "\(currfile): \(error)")
     }
   }
 
 
   /// Read the next line from the “input” (or overflow) and update the global line counter.
-/*  func get_line() async throws(CmdErr) -> String? {
-    // If there are overflow lines waiting, return them first.
-
+  /// Read the next line (with its line terminator) from the pushed back line, the overflow file or the input, and update
+  /// the line counter.  When the overflow file has been read, it is cut to the length it should have had.
+  func getLine() async throws(CmdErr) -> String? {
+    if let line = pushback {
+      pushback = nil
+      lineno += 1
+      return line
+    }
     while true {
       do {
-        if let lbuf = try await srcx.next() {
+        if let line = try await srcx.next() {
           lineno += 1
-          return lbuf
+          // (the end of the input is seen by reading the last line, if it has no newline)
+          if overFd == nil && line.last != "\n" { inputEnded = true }
+          return line
         }
+        if overFd == nil { inputEnded = true }
       } catch {
         throw CmdErr(1, "reading: \(error)")
       }
-
-          if isof {
-            if let _overfile {
-              // Truncate the previous file we overflowed into back to
-              // the correct length, close it.
-              //      if (fflush(overfile) != 0)
-              //        err(1, "overflow");
-              do {
-                fsync(_overfile.rawValue)
-                try _overfile.resize(to: truncofs)
-                try _overfile.close()
-              } catch {
-                throw CmdErr(1, "overflow: \(error)" )
-              }
-              self._overfile = nil
-            }
-            isof = false
-            continue
-          }
-          return nil
-
+      if let fd = overFd {
+        do {
+          try fd.resize(to: truncofs)
+          try fd.close()
+        } catch {
+          throw CmdErr(1, "overflow: \(error)")
+        }
+        let prev = suspended.removeLast()
+        srcx = prev.src
+        overFd = prev.fd
+        truncofs = prev.truncofs
+        continue
+      }
+      return nil
     }
   }
-*/
 
 
 
@@ -352,7 +354,9 @@ let filesToClean = Mutex<[String]>([])
 
       // get_line() will read from here. Next call will truncate to
       // truncofs in this file.
-      _overfile = ofp.bytes.lines.makeAsyncIterator()
+      suspended.append((srcx, overFd, truncofs))
+      srcx = ofp.bytes.lines(true).makeAsyncIterator()
+      overFd = ofp
       truncofs = x
     } catch {
       throw CmdErr(1, "\(currfile): \(error)")
@@ -363,7 +367,7 @@ let filesToClean = Mutex<[String]>([])
   // MARK: - Pattern Handlers
 
   /// Handle /regexp/ and %regexp% patterns.
-  func do_rexp(expr: String, _ prevline : inout String?) async throws(CmdErr) {
+  func do_rexp(expr: String) async throws(CmdErr) {
 
     guard !expr.isEmpty else {
       throw CmdErr(1, "empty regexp")
@@ -371,11 +375,9 @@ let filesToClean = Mutex<[String]>([])
 
     let delim: Character = expr.first!
     var re = expr.dropFirst()
-    let z = re.lastIndex(of: delim)
-
+    // the closing delimiter is the last one that is not escaped
     var ofs = 0
-    if let z,
-       re[re.index(z, offsetBy: -1)] != "\\" {
+    if let z = re.lastIndex(of: delim), z == re.startIndex || re[re.index(before: z)] != "\\" {
       let pofs = re[z...].dropFirst()
       re = re[re.startIndex..<z]
       if !pofs.isEmpty {
@@ -386,11 +388,14 @@ let filesToClean = Mutex<[String]>([])
         }
       }
     } else {
-      throw CmdErr(1, "\(expr): missing trailing \(delim)")
+      throw CmdErr(1, "\(re): bad offset")
     }
 
     // FIXME: convert the string to a Basic regex (see grep or sed)
     // Compile the regex.
+    if re.isEmpty {
+      throw CmdErr(1, ": bad regular expression")
+    }
     var regex : Regex<Substring>
     do {
       regex = try Regex(String(re))
@@ -403,51 +408,46 @@ let filesToClean = Mutex<[String]>([])
     if delim == "/" {
       ofp = try newfile()
     } else {
-      // Create a temporary file.
+      // Create a temporary file (that is removed at once: it goes away when it is closed)
       let tempName = globallyUniqueString()
       do {
         ofp = try FileDescriptor.open(tempName, .readWrite, options: [.create], permissions: [.ownerReadWrite])
+        try FilePath(tempName).removeFile()
         try ofp.seek(offset: 0, from: .start)
       } catch {
         throw CmdErr(1, "tmpfile open failed: \(error)")
       }
-      filesToClean.withLock { $0.append(tempName) }
     }
 
+    // (the first line of a file is not tested: it is the line that the last pattern left, or the first of the input)
     var first = true
-    if let prevline {
-      print(prevline, to: &ofp)
-      first = false
-    }
-
     var matched = false
     do {
-      while let line = try await srcx.next() {
-        lineno += 1
-
-        // After the first line, check if the current line matches the regex.
+      while let line = try await getLine() {
         if !first {
-          do {
-            let k = try regex.firstMatch(in: line)
-
-            if k != nil {
-              matched = true
-              if ofs > 0 {
-                print(line, to: &ofp)
-              } else {
-                prevline = line
-              }
-              break
+          var text = line
+          if text.last == "\n" { text.removeLast() }
+          if try regex.firstMatch(in: text) != nil {
+            matched = true
+            if ofs > 0 {
+              try ofp.writeAll(Array(line.utf8))
+            } else if ofs == 0 {
+              // the line goes to the next file
+              pushback = line
+              lineno -= 1
+            } else {
+              try ofp.writeAll(Array(line.utf8))
             }
-          } catch {
-            throw CmdErr(1, "regex failed: \(re)")
+            break
           }
         }
-        print(line, to: &ofp)
+        try ofp.writeAll(Array(line.utf8))
         first = false
       }
-    } catch(let e) {
-      throw CmdErr(1, "read error: \(e)")
+    } catch let e as CmdErr {
+      throw e
+    } catch {
+      throw CmdErr(1, "read error: \(error)")
     }
 
     // If no match was found, clean up and exit.
@@ -456,19 +456,13 @@ let filesToClean = Mutex<[String]>([])
     }
 
     if ofs < 0 {
-      // For negative offset: “rewind” the file by (-ofs) lines.
-      try toomuch(file: ofp, -ofs)
-    } else {
-      // For positive offset: copy requested number of lines after the match
-      for _ in 0..<ofs {
-        do {
-          if let line = try await srcx.next() {
-            lineno += 1
-            print(line, to: &ofp)
-          }
-        } catch(let e) {
-          throw CmdErr(1, "read error: \(e)")
-        }
+      // For negative offset: “rewind” by the lines after the split (the matching line, and -ofs before it).
+      try toomuch(file: ofp, 1 - ofs)
+    } else if ofs > 1 {
+      // For positive offset: copy the requested number of lines (the matching line is the first of them)
+      for _ in 1..<ofs {
+        guard let line = try await getLine() else { break }
+        do { try ofp.writeAll(Array(line.utf8)) } catch { throw CmdErr(1, "write error: \(error)") }
       }
     }
 
@@ -476,10 +470,12 @@ let filesToClean = Mutex<[String]>([])
       let oo = try! ofp.seek(offset: 0, from: .current)
       print("\(oo)")
     }
-    do {
-      try ofp.close()
-    } catch {
-      throw CmdErr(1, "\(currfile): \(error)")
+    if overFd?.rawValue != ofp.rawValue {
+      do {
+        try ofp.close()
+      } catch {
+        throw CmdErr(1, "\(currfile): \(error)")
+      }
     }
   }
 
@@ -497,15 +493,10 @@ let filesToClean = Mutex<[String]>([])
       var ofp = try newfile()
       // Write lines until we have written (lastline - 1) lines.
       while (lineno + 1) != lastline {
-        do {
-          guard let line = try await srcx.next() else {
-            throw CmdErr(1, "\(lastline): out of range")
-          }
-          lineno += 1
-          print(line, to: &ofp)
-        } catch(let e) {
-          throw CmdErr(1, "read error: \(e)")
+        guard let line = try await getLine() else {
+          throw CmdErr(1, "\(lastline): out of range")
         }
+        do { try ofp.writeAll(Array(line.utf8)) } catch { throw CmdErr(1, "write error: \(error)") }
       }
 
       if !options.sflag {

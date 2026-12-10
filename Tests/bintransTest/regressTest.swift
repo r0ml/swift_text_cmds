@@ -35,7 +35,7 @@ struct regressTest : ShellTest {
   @Test func t153276() async throws {
 //    let res = try fileData(suiteBundle, "regress.153276.out")
     let inp = try fileContents("regress.153276.in")
-    try await run(withStdin: inp, status: 0,
+    try await run(withStdin: inp, status: 1,
                   error: /character out of range:/,
                   args: "uudecode", "-o", "/dev/null")
   }

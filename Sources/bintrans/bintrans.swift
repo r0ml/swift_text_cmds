@@ -29,12 +29,22 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system bintrans:
+ - uuencode and b64encode with -o create the output file readable and writable by everybody (as far as the umask
+   allows); the system bintrans creates it with no permissions at all.
+ - uudecode (and b64decode) with several input files, or with -c and several files in the input, write the first
+   file as named; the system writes the output of the later ones to the standard output.  The port writes them
+   to the files that are named.
+ - The qp encoder and decoder work on bytes, and (as the system's do) stop a line at a NUL byte.
+ */
+
 import CMigration
 
 @main final class bintrans : ShellCommand {
 
   var usage : String = """
-Usage:  base64 [-Ddh] [-b num] [-i in_file] [-o out_file]
+Usage:\tbase64 [-Ddh] [-b num] [-i in_file] [-o out_file]
   -b, --break       break encoded output up into lines of length num
   -D, -d, --decode  decode input
   -h, --help        display this message
@@ -89,12 +99,14 @@ Usage:  base64 [-Ddh] [-b num] [-i in_file] [-o out_file]
           try parseOptions_quotedprintable(&options, bintflag)
       }
     } else {
-      throw CmdErr(1, """
-usage: [bintrans] <uuencode | uudecode> ...
-   [bintrans] <b64encode | b64decode> ...
-   [bintrans] <base64> ...
-   [bintrans] <qp> ...
+      FileDescriptor.standardError.write("""
+usage: bintrans <uuencode | uudecode> ...
+       bintrans <b64encode | b64decode> ...
+       bintrans <base64> ...
+       bintrans <qp> ...
+
 """)
+      exit(64)
 
     }
     return options
@@ -116,33 +128,38 @@ usage: [bintrans] <uuencode | uudecode> ...
     let go = BSDGetopt_long("b:Ddhi:o:w:", oo, Array(CommandLine.arguments.dropFirst(bintflag ? 2 : 1)))
 
     
-    while let (k, v) = try go.getopt_long() {
-      switch k {
-        case "D", "d", "decode":
-          options.decode = true
-        case "b", "w", "break", "breaks", "wrap":
-          options.w = v
-        case "i", "input":
-          options.inFile = v
-        case "o", "output":
-          options.outFile = v
-        case "version":
-          FileDescriptor.standardError.write("FreeBSD base64\n")
-          throw CmdErr(0)
-        case "h", "help":
-          print(usage)
-          throw CmdErr(0)
-        case "?":
-          throw CmdErr(1)
-        default:
-          print(usage)
-          throw CmdErr(0)
+    do throws(CmdErr) {
+      while let (k, v) = try go.getopt_long() {
+        switch k {
+          case "D", "d", "decode":
+            options.decode = true
+          case "b", "w", "break", "breaks", "wrap":
+            options.w = v
+          case "i", "input":
+            options.inFile = v
+          case "o", "output":
+            options.outFile = v
+          case "version":
+            FileDescriptor.standardError.write("FreeBSD base64\n")
+            throw CmdErr(0)
+          case "h", "help":
+            print(usage)
+            exit(0)
+          case "?":
+            throw CmdErr(64)
+          default:
+            print(usage)
+            exit(0)
+        }
       }
+    } catch {
+      // (a bad option is a usage error: 64)
+      throw CmdErr(error.code == 1 ? 64 : error.code, error.message)
     }
     options.args = go.remaining
     if !options.args.isEmpty {
       warnx("invalid argument \(options.args[0])")
-      throw CmdErr(1)
+      throw CmdErr(64)
     }
   }
   

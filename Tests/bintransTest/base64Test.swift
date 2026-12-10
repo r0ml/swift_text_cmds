@@ -97,11 +97,11 @@ o=
     defer { rm(t) }
     switch n {
       case 1:
-        try await run(status: 1, error: /requires an argument/, args: "base64", "-b")
+        try await run(status: 64, error: /requires an argument/, args: "base64", "-b")
       case 2:
-        try await run(status: 1, error: /requires an argument/, args: "base64", "-w")
+        try await run(status: 64, error: /requires an argument/, args: "base64", "-w")
       case 3:
-        try await run(status: 1, error: /invalid argument/, args: "base64", t)
+        try await run(status: 64, error: /invalid argument/, args: "base64", t)
       default:
         break
     }

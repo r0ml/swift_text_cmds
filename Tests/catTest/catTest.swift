@@ -72,8 +72,8 @@ import ShellTesting
     let inp = try inFile("d_vt_output.in")
     try await run(output: x, args: "-vt", inp
 //                  , env: ["LC_ALL":"en_US:CLEM", "LANG":"en_US:CLEM"]
-                  // Fails without this from command line, but works in XCode
-                  , env: ["LC_ALL":"", "LANG":""]
+                  // (the C locale: a byte that is not ASCII is shown as M- there)
+                  , env: ["LC_ALL":"C"]
                    )
   }
   
