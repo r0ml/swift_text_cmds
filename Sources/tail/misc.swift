@@ -49,6 +49,13 @@ extension tail {
     try? FileDescriptor.standardOutput.writeAll(Array(bytes))
   }
 
+  /// Writes bytes (that may be in a mapped file) to the standard output
+  func emit(_ bytes : Span<UInt8>) {
+    bytes.withUnsafeBufferPointer { b in
+      try? FileDescriptor.standardOutput.writeAll(UnsafeRawBufferPointer(b))
+    }
+  }
+
   /// Prints a file name as a header; `newline` is whether there is something before it
   func printfn(_ filename: String, _ newline: Bool) {
     emit(Array(((newline ? "\n" : "") + "==> \(filename) <==\n").utf8)[...])

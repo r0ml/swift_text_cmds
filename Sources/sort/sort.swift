@@ -33,7 +33,7 @@
 /*
  Differences from the system sort:
  - The sort is written afresh in Swift, after the sort of FreeBSD: all of the options are accepted, but the choice
-   of the algorithm (--radixsort, --mergesort, --heapsort, --qsort), --mmap, --parallel, --batch-size, --compress-program,
+   of the algorithm (--radixsort, --mergesort, --heapsort, --qsort), --parallel, --batch-size, --compress-program,
    -S and -T don't change how the sort is done: the lines are all read into memory and sorted with a stable sort.
  - --debug prints nothing extra.
  - The locale is asked for what the system does with it: ___mb_cur_max() (whether there are wide characters),
@@ -79,6 +79,7 @@ import CMigration
     var outfile : String?
     var randomSource : String?
     var needRandom = false
+    var useMmap = false
     var compatibleBlanks = false
     var decimalPoint : UInt32? = Env.decimalPoint
     var thousandsSep : UInt32? = Env.thousandsSep
@@ -349,7 +350,8 @@ import CMigration
             var m = o.defaultMods
           _ = setModifier(&m, c, &o)
           o.defaultMods = m
-          case "parallel", "qsort", "mergesort", "heapsort", "radixsort", "mmap", "compress-program", "debug": break
+          case "mmap": o.useMmap = true
+          case "parallel", "qsort", "mergesort", "heapsort", "radixsort", "compress-program", "debug": break
           case "random-source": o.randomSource = v
           case "files0-from":
             haveFiles0 = true

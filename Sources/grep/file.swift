@@ -40,7 +40,7 @@ let MAXBUFSIZE = 32 * 1024
 
 enum FILE {
   case STDIO
-  /// (--mmap, which the system treats as reading the file: the file is read as it is)
+  /// --mmap: a regular file is mapped and its lines are cut from the mapping
   case MMAP
   case GZIP
   case BZIP
@@ -70,6 +70,10 @@ class file {
 
   /// The compressed file has no data at all
   private var archiveEmpty = false
+
+  /// The file, when it is mapped (--mmap), and the place of the next line in it
+  private var mapped : MappedFile?
+  private var mapPos = 0
 
   private func grep_refill() -> Bool {
     buffer = Array(buffer[bufrange])
@@ -103,13 +107,36 @@ class file {
 
   func grep_fgetln(_ pc : inout grepDoer.parsec, _ options : grep.CommandOptions) -> String? {
     
+    // A mapped file: the line is cut from the mapping
+    var mappedLine : [UInt8]?
+    if let mapped {
+      if mapPos >= mapped.count {
+        pc.ln.dat = ""
+        return ""
+      }
+      let eol = options.fileeol.asciiValue!
+      let start = mapPos
+      let end = mapped.withSpan { (b : Span<UInt8>) -> Int in
+        var i = start
+        while i < b.count && b[i] != eol { i += 1 }
+        return i < b.count ? i + 1 : i
+      }
+      mappedLine = mapped.withSpan { (b : Span<UInt8>) -> [UInt8] in
+        var line = [UInt8]()
+        line.reserveCapacity(end - start)
+        for i in start..<end { line.append(b[i]) }
+        return line
+      }
+      mapPos = end
+    }
+
     // Fill the buffer, if necessary
-    if (bufrange.count == 0 && !grep_refill() ) {
+    if mappedLine == nil && bufrange.count == 0 && !grep_refill() {
       pc.ln.dat = ""
       return nil
     }
     
-    if (bufrange.count == 0) {
+    if mappedLine == nil && bufrange.count == 0 {
       // Return zero length to indicate EOF
       pc.ln.dat = ""
       return ""
@@ -121,14 +148,16 @@ class file {
     
     
     // (a line that is not all in the buffer: read more, and look again)
-    var more = true
+    var more = mappedLine == nil
     while more, buffer.firstIndex(of: fileeold, in: bufrange) == nil {
       let had = bufrange.count
       if !grep_refill() { more = false; break }
       more = bufrange.count > had
     }
 
-    if let tt = buffer.firstIndex(of: fileeold, in: bufrange) {
+    if let mappedLine {
+      str = mappedLine[...]
+    } else if let tt = buffer.firstIndex(of: fileeold, in: bufrange) {
       str = buffer[bufrange.startIndex...tt]
       bufrange = tt + fileeold.count ..< bufrange.upperBound
     } else {
@@ -170,6 +199,15 @@ class file {
       fd = FileDescriptor.standardInput
     }
     
+    // --mmap: a regular file is mapped (and anything else is read)
+    if behave == .MMAP {
+      if let m = try? MappedFile(descriptor: fd), m.count > 0 {
+        mapped = m
+      } else {
+        behave = .STDIO
+      }
+    }
+
     var wasBzip = false
     switch behave {
       case .GZIP, .BZIP, .XZ, .LZMA:
@@ -235,6 +273,17 @@ class file {
         break
     }
 
+    if let mapped {
+      // (the first block is what is looked at for a NUL)
+      hasNul = mapped.withSpan { (b : Span<UInt8>) -> Bool in
+        var i = 0
+        while i < min(b.count, MAXBUFSIZ) { if b[i] == 0 { return true }; i += 1 }
+        return false
+      }
+      if binbehav != .TEXT && fileeol != "\0" && hasNul { self.binary = true }
+      return
+    }
+
     /// Fill read buffer, also catches errors early
     if !grep_refill() {
       try? fd.close()
@@ -260,6 +309,7 @@ class file {
     /* Reset read buffer and line buffer */
     buffer = [UInt8]()
     bufrange = 0..<0
+    mapped = nil
     if let archive { archive_read_free(archive); self.archive = nil }
     try? fd.close()
   }

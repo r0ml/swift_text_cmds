@@ -80,10 +80,10 @@ extension tail {
               k = []
             }
           }
-          reverseLines(k, .REVERSE, 0)
+          reverseArray(k, .REVERSE, 0)
         case .FLINES, .RLINES:
           let k = try lastLines(fp, off)
-          reverseLines(k, .REVERSE, 0)
+          reverseArray(k, .REVERSE, 0)
         case .REVERSE:
           try r_buf(fp, fn)
         default:
@@ -96,6 +96,12 @@ extension tail {
    * r_reg -- display a regular file in reverse order by line.
    */
   func r_reg(_ fp : FileDescriptor, _ fn : String, _ options : CommandOptions) throws {
+    // (the file is mapped, as the system tail does; it is read if it can't be)
+    if let mapped = try? MappedFile(descriptor: fp) {
+      if mapped.count == 0 { return }
+      mapped.withSpan { reverseLines($0, options.style, Int(options.off)) }
+      return
+    }
     let size = Int(try fp.seek(offset: 0, from: .end))
     if size == 0 { return }
     try fp.seek(offset: 0, from: .start)
@@ -106,13 +112,18 @@ extension tail {
       if k.isEmpty { break }
       data.append(contentsOf: k)
     }
-    reverseLines(data, options.style, Int(options.off))
+    reverseArray(data, options.style, Int(options.off))
+  }
+
+  /// Prints the lines of an array in reverse order (see `reverseLines`)
+  func reverseArray(_ data : [UInt8], _ style : STYLE, _ off : Int) {
+    data.withUnsafeBufferPointer { reverseLines(Span(_unsafeElements: $0), style, off) }
   }
 
   /// Prints the lines of `data` in reverse order (each with the newline that ends it).  For the styles that limit
   /// the output, `off` is the number of bytes or lines to show: as it is in the original, a line of which only the
   /// end is wanted is shown as far as it goes.
-  func reverseLines(_ data : [UInt8], _ style : STYLE, _ off : Int) {
+  func reverseLines(_ data : Span<UInt8>, _ style : STYLE, _ off : Int) {
     if data.isEmpty { return }
     var off = off
     /*
@@ -137,7 +148,7 @@ extension tail {
       if i < 0 { continue }
 
       /* Print the line and update offsets. */
-      emit(data[(curoff + 1)..<lineend])
+      emit(data.extracting((curoff + 1)..<lineend))
       lineend = curoff + 1
       curoff -= 1
 
@@ -152,7 +163,7 @@ extension tail {
       }
     }
     if curoff < 0 {
-      emit(data[0..<lineend])
+      emit(data.extracting(0..<lineend))
     }
   }
 
@@ -170,6 +181,6 @@ extension tail {
     }
     // (the system tail shows nothing for an input of a single character)
     if data.count == 1 { return }
-    reverseLines(data, .REVERSE, 0)
+    reverseArray(data, .REVERSE, 0)
   }
 }

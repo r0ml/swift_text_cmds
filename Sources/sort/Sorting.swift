@@ -177,6 +177,27 @@ extension sort {
 
   /// The lines of the files (the standard input is "-")
   private func readLines(_ f : String) throws(CmdErr) -> [[UInt8]] {
+    let term : UInt8 = options.zflag ? 0 : 10
+    // --mmap: a regular file is mapped (anything else is read, and that finds the errors)
+    if options.useMmap && f != "-", let mapped = try? MappedFile(forReading: f), mapped.count > 0 {
+      return mapped.withSpan { (b : Span<UInt8>) -> [[UInt8]] in
+        var lines = [[UInt8]]()
+        var line = [UInt8]()
+        var pending = false
+        for i in 0..<b.count {
+          if b[i] == term {
+            lines.append(line)
+            line = []
+            pending = false
+          } else {
+            line.append(b[i])
+            pending = true
+          }
+        }
+        if pending { lines.append(line) }
+        return lines
+      }
+    }
     let data : [UInt8]
     do {
       let fd = f == "-" ? FileDescriptor.standardInput : try FileDescriptor(forReading: f)
@@ -185,7 +206,6 @@ extension sort {
     } catch {
       throw CmdErr(2, "\(error)")
     }
-    let term : UInt8 = options.zflag ? 0 : 10
     var lines = [[UInt8]]()
     var start = 0
     for (i, c) in data.enumerated() where c == term {

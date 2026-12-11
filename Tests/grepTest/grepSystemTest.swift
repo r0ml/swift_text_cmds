@@ -532,4 +532,17 @@ import ShellTesting
       try await run(withStdin: try input.stdin(self), status: status, output: try expected.expectation(self), args: args, env: ["LC_ALL": locale], cd: d)
     }
   }
+
+  @Test("Output with --mmap matches the system grep", arguments: rows) func matches_system_mmap(_ args : [String], _ input : TestData, _ files : [(String, TestData)], _ expected : TestData, _ status : Int, _ locale : String) async throws {
+    let d = try freshdir("grep_system")
+    defer { rm(d) }
+    for (name, contents) in files {
+      _ = try tmpfile("grep_system/\(name)", try contents.bytes(self))
+    }
+    if status == 0 {
+      try await run(withStdin: try input.stdin(self), output: try expected.expectation(self), args: ["--mmap"] + args, env: ["LC_ALL": locale], cd: d)
+    } else {
+      try await run(withStdin: try input.stdin(self), status: status, output: try expected.expectation(self), args: ["--mmap"] + args, env: ["LC_ALL": locale], cd: d)
+    }
+  }
 }

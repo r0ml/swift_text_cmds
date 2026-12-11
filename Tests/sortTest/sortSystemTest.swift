@@ -643,6 +643,19 @@ import ShellTesting
     }
   }
 
+  @Test("Output with --mmap matches the system sort", arguments: rows) func matches_system_mmap(_ args : [String], _ files : [(String, String)], _ expected : String, _ status : Int, _ locale : String) async throws {
+    let d = try freshdir("sort_system")
+    defer { rm(d) }
+    for (name, contents) in files {
+      _ = try tmpfile("sort_system/\(name)", contents)
+    }
+    if status == 0 {
+      try await run(withStdin: "zz\n", output: expected, args: ["--mmap"] + args, env: ["LC_ALL": locale], cd: d)
+    } else {
+      try await run(withStdin: "zz\n", status: status, output: expected, args: ["--mmap"] + args, env: ["LC_ALL": locale], cd: d)
+    }
+  }
+
   @Test("A random sort with the same seed gives the same order, and the same lines are together") func random_seed() async throws {
     let d = try freshdir("sort_random")
     defer { rm(d) }

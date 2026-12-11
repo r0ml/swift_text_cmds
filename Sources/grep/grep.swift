@@ -45,7 +45,7 @@
  - Compressed files (-Z gzip, -J bzip2, -X xz, -M lzma) are read with libarchive, and a file that is not compressed
    is read as it is, as the system does (but -X and -M fail for it, and so does -J for a pipe).  A file that has the
    magic number of the format but is not valid data is read as it is, where the system fails.
- - There is no mmap: --mmap (like -u) is accepted and the file is read as it is.
+ - --mmap (and -u) maps a regular file and cuts the lines from the mapping, as the system does; anything else is read.
  */
 
 import CMigration

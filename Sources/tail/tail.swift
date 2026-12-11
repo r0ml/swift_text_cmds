@@ -44,8 +44,8 @@
    512) but +N still has 512 taken from it, which makes it negative (a regular file reports `Invalid argument`; a pipe
    is read to the end and nothing is shown; with -r, `failed to allocate memory`); -r -c N on a pipe that has fewer
    than N bytes loses its first line; -r on a pipe of one byte shows nothing; the argument "-" is a file name.
- - Files are read with ordinary reads (a regular file in the reverse case is read into memory); the original maps
-   them with mmap.
+ - Files are read with ordinary reads, except a regular file in the reverse case, which is mapped (MappedFile), as the
+   original does (and is read if it can't be mapped).
  */
 
 import CMigration
