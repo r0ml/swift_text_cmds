@@ -36,371 +36,225 @@
   SUCH DAMAGE.
  */
 
+/*
+ Differences from the system look:
+ - The file is mapped with mmap (MappedFile.swift) and searched through a Span, as the system look does.
+ - In a locale with wide characters, text is decoded as UTF-8 (a byte that is not valid UTF-8 is a character of its
+   own); in the C locale each byte is a character, as it is for the system look.  The locale is asked with
+   ___mb_cur_max(), which still needs an API in CMigration.
+ */
+
 import CMigration
+
+// for ___mb_cur_max (whether the locale has characters beyond ASCII)
+import Darwin
 
 @main final class look : ShellCommand {
 
-  var usage : String = "Not yet implemented"
-  
+  /// The words of the system: the file that is searched if no file is given
+  static let pathWords = "/usr/share/dict/words"
+
+  var usage : String = "usage: look [-df] [-t char] string [file ...]"
+
   struct CommandOptions {
-    var args : [String] = CommandLine.arguments
+    var dflag = false          // compare only letters and digits
+    var fflag = false          // fold case
+    var termchar : UInt32 = 0  // the character that ends the key
+    var key : [UInt32] = []
+    var files : [String] = []
   }
 
-  var options: CommandOptions!
-  
+  var options : CommandOptions!
+
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var options = CommandOptions()
-    let supportedFlags = "belnstuv"
-    let go = BSDGetopt(supportedFlags)
-    
-    while let (k, _) = try go.getopt() {
+    let go = BSDGetopt_long("+adft:", [])
+    do throws(CmdErr) {
+    while let (k, v) = try go.getopt_long() {
       switch k {
-        default: throw CmdErr(1)
+        case "a":
+          // COMPATIBILITY: do nothing
+          break
+        case "d": options.dflag = true
+        case "f": options.fflag = true
+        case "t":
+          // (one character: in the C locale, one byte)
+          let chars : [UInt32] = look.wide ? v.unicodeScalars.map { $0.value } : v.utf8.map { UInt32($0) }
+          if chars.count > 1 {
+            errx(2, "invalid termination character")
+          }
+          options.termchar = chars.first ?? 0
+        default:
+          throw CmdErr(2)
       }
     }
-    options.args = go.remaining
+    } catch {
+      // (a bad option is a usage error: 2)
+      throw CmdErr(2, error.message)
+    }
+    var args = go.remaining
+    if args.isEmpty { throw CmdErr(2) }
+    if args.count == 1 {
+      // (with no file, the dictionary is searched, ignoring everything but letters and digits and the case)
+      options.dflag = true
+      options.fflag = true
+    }
+    options.key = look.prepkey(args.removeFirst(), options)
+    options.files = args.isEmpty ? [look.pathWords] : args
     return options
   }
-  
-  func runCommand() throws(CmdErr) {
-    throw CmdErr(1, usage)
+
+  // MARK: characters
+
+  /// Whether the locale has characters of more than one byte
+  static let wide = Darwin.___mb_cur_max() > 1
+
+  /// The character that is lower case of this one
+  private static func lower(_ c : UInt32) -> UInt32 {
+    guard let s = Unicode.Scalar(c) else { return c }
+    if !wide { return (c >= 0x41 && c <= 0x5a) ? c + 32 : c }
+    let m = s.properties.lowercaseMapping.unicodeScalars
+    return m.count == 1 ? m.first!.value : c
   }
-}
 
-/*
- Alright, the task is clear: I need to convert the provided C code to Swift while keeping all variable and function names identical, like “static char _path_words[] = _PATH_WORDS;” and so on. My main job is translating the structure of the code without changing any of the identifiers. I’ll focus on converting each part of the C code piece by piece, ensuring the names and overall logic are preserved. It’s just a matter of translating syntax, and I need to keep an eye on swift syntax!
-
- To convert this C code to Swift, I first need to preserve all the variable and function names exactly as they appear. For instance, _path_words[] = _PATH_WORDS in C will have to retain the same naming and structure in Swift. There are also key functions like binary_search, look, and prepkey in C that I’ll need to rewrite in Swift while maintaining functionality. I’ll focus on translating C syntax and structures into Swift equivalents, step by step.
-
- Alright, I’m looking at how to convert these search functions to Swift. For binary_search, I’ll need to translate the logic and make sure the syntax matches Swift, but keeping the function behavior intact. I’ll need similar approaches for linear_search and print_from too. The core idea is all about comparing strings, searching through memory, and printing matches. I’ll be careful to reflect the correct return types and preserve the structure while adapting it to Swift conventions, especially for loops and string handling.
- None
- */
-
-/*
- Explanation
-   1.  Global Definitions:
- The variable _path_words is defined (with a stub value) exactly as in C. The macros for EQUAL, GREATER, and LESS are defined as constants.
-   2.  Function Prototypes and Names:
- All functions—binary_search, compare, linear_search, look, prepkey, print_from, and usage—are declared and defined with the same names and parameter types (using unsafe pointers to represent C pointers).
-   3.  Option Processing:
- The longopts array is defined using Darwin’s option structure. The getopt_long loop in main processes the options just as in C.
-   4.  Main Function:
- The main function closely follows the original C logic: setting the locale, processing command–line options, adjusting argc/argv, calling prepkey, then opening files, mmapping the file contents, and repeatedly calling look.
-   5.  Helper Functions:
- Functions such as prepkey, look, binary_search, linear_search, print_from, and compare are translated in a nearly line–for–line style using pointer arithmetic (via advanced(by:) and successor()) and C library functions (like mbrtowc, wcschr, and putchar).
-
- */
-
-import Darwin
-import Foundation
-
-// -----------------------------------------------------------------------------
-// Global definitions and macros
-// -----------------------------------------------------------------------------
-
-// In C: static char _path_words[] = _PATH_WORDS;
-// For our purposes, assume _PATH_WORDS is defined elsewhere; here we supply a stub.
-let _PATH_WORDS = "/usr/share/dict/words"
-var _path_words: [CChar] = Array(_PATH_WORDS.utf8CString)
-
-// Macros:
-let EQUAL: Int32 = 0
-let GREATER: Int32 = 1
-let LESS: Int32 = -1
-
-// Global flags:
-var dflag: Int32 = 0
-var fflag: Int32 = 0
-
-// -----------------------------------------------------------------------------
-// Function prototypes (with identical names)
-// -----------------------------------------------------------------------------
-
-// Note: All functions below are declared with the same names and parameter types as in C.
-// The C types are represented via UnsafeMutablePointer and related types.
-
-func binary_search(_ string: UnsafeMutablePointer<wchar_t>,
-                   _ front: UnsafeMutablePointer<UInt8>,
-                   _ back: UnsafeMutablePointer<UInt8>) -> UnsafeMutablePointer<CChar>?
-                   
-func compare(_ s1: UnsafeMutablePointer<wchar_t>,
-             _ s2: UnsafeMutablePointer<UInt8>,
-             _ back: UnsafeMutablePointer<UInt8>) -> Int32
-             
-func linear_search(_ string: UnsafeMutablePointer<wchar_t>,
-                   _ front: UnsafeMutablePointer<UInt8>,
-                   _ back: UnsafeMutablePointer<UInt8>) -> UnsafeMutablePointer<CChar>?
-                   
-func look(_ string: UnsafeMutablePointer<wchar_t>,
-          _ front: UnsafeMutablePointer<UInt8>,
-          _ back: UnsafeMutablePointer<UInt8>) -> Int32
-          
-func prepkey(_ string: UnsafePointer<CChar>, _ termchar: wchar_t) -> UnsafeMutablePointer<wchar_t>
-
-func print_from(_ string: UnsafeMutablePointer<wchar_t>,
-                _ front: UnsafeMutablePointer<UInt8>,
-                _ back: UnsafeMutablePointer<UInt8>) -> Void
-
-func usage() -> Never
-
-// -----------------------------------------------------------------------------
-// Option definitions
-// -----------------------------------------------------------------------------
-
-// Define longopts array exactly as in C.
-var longopts: [option] = [
-    option(name: "alternative", has_arg: no_argument, flag: nil, val: Int32(Character("a").asciiValue!)),
-    option(name: "alphanum",    has_arg: no_argument, flag: nil, val: Int32(Character("d").asciiValue!)),
-    option(name: "ignore-case", has_arg: no_argument, flag: nil, val: Int32(Character("i").asciiValue!)),
-    option(name: "terminate",   has_arg: required_argument, flag: nil, val: Int32(Character("t").asciiValue!)),
-    option(name: nil,           has_arg: 0,           flag: nil, val: 0)
-]
-
-// -----------------------------------------------------------------------------
-// main()
-// -----------------------------------------------------------------------------
-
-@discardableResult
-func main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32 {
-    var sb = stat()
-    var ch: Int32 = 0, fd: Int32 = 0, match: Int32 = 0
-    var termchar: wchar_t = 0
-    var back: UnsafeMutablePointer<UInt8>! = nil
-    var front: UnsafeMutablePointer<UInt8>! = nil
-    var file: UnsafePointer<UInt8>! = nil
-    var key: UnsafeMutablePointer<wchar_t>! = nil
-
-    setlocale(LC_CTYPE, "")
-
-    file = _path_words.withUnsafeBufferPointer { $0.baseAddress! }
-    termchar = 0
-    while { ch = getopt_long(argc, argv, "+adft:", &longopts, nil); return ch != -1 }() {
-        switch ch {
-        case Int32(Character("a").asciiValue!):
-            // COMPATIBILITY – do nothing.
-            break
-        case Int32(Character("d").asciiValue!):
-            dflag = 1
-        case Int32(Character("f").asciiValue!):
-            fflag = 1
-        case Int32(Character("t").asciiValue!):
-            if mbrtowc(&termchar, optarg, MB_LEN_MAX, nil) != strlen(optarg) {
-                errx(2, "invalid termination character")
-            }
-        case Int32(Character("?").asciiValue!), default:
-            usage()
-        }
+  /// Whether the character is a letter or digit
+  private static func isAlnum(_ c : UInt32) -> Bool {
+    guard let s = Unicode.Scalar(c) else { return false }
+    if s.isASCII || !wide {
+      return (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)
     }
-    var newArgc = argc - optind
-    var newArgv = argv.advanced(by: Int(optind))
-    #if os(macOS)
-    if newArgc <= 0 { usage() }
-    #else
-    if newArgc == 0 { usage() }
-    #endif
-    if newArgc == 1 { // But set -df by default.
-        dflag = 1
-        fflag = 1
-    }
-    key = prepkey(newArgv.pointee!, termchar)
-    newArgc -= 1
-    newArgv = newArgv.advanced(by: 1)
-    if newArgc >= 1 {
-        file = UnsafePointer(newArgv.pointee!)
-        newArgc -= 1
-        newArgv = newArgv.advanced(by: 1)
-    }
-    match = 1
-    repeat {
-        fd = open(UnsafePointer(mutating: file), O_RDONLY, 0)
-        if fd < 0 || fstat(fd, &sb) != 0 {
-            err(2, file)
-        }
-        if UIntmax(sb.st_size) > UIntmax(SIZE_T_MAX) {
-            errx(2, "%s: %s", file, strerror(EFBIG))
-        }
-        if sb.st_size == 0 {
-            close(fd)
-            continue
-        }
-        front = mmap(nil, size_t(sb.st_size), PROT_READ, MAP_SHARED, fd, 0) as! UnsafeMutablePointer<UInt8>
-        if front == MAP_FAILED {
-            err(2, file)
-        }
-        back = front.advanced(by: Int(sb.st_size))
-        match *= look(key, front, back)
-        close(fd)
-    } while (newArgc > 0 && { file = UnsafePointer(newArgv.pointee!); newArgc -= 1; newArgv = newArgv.advanced(by: 1); return true }())
-    exit(match)
-}
+    return s.properties.isAlphabetic || s.properties.numericType == .decimal
+  }
 
-// -----------------------------------------------------------------------------
-// prepkey()
-// -----------------------------------------------------------------------------
-
-func prepkey(_ string: UnsafePointer<CChar>, _ termchar: wchar_t) -> UnsafeMutablePointer<wchar_t> {
-    let slen = strlen(string)
-    let key = malloc(MemoryLayout<wchar_t>.size * (slen + 1))!.assumingMemoryBound(to: wchar_t.self)
-    var readp = string
-    var writep = key
-    var ch: wchar_t = 0
-    var clen: size_t = 0
-    while true {
-        clen = mbrtowc(&ch, readp, MB_LEN_MAX, nil)
-        if clen == 0 { break }
-        if clen == size_t(bitPattern: -1) || clen == size_t(bitPattern: -2) {
-            errc(2, EILSEQ, nil)
-        }
-        if fflag != 0 {
-            ch = towlower(ch)
-        }
-        if dflag == 0 || iswalnum(ch) != 0 {
-            writep.pointee = ch
-            writep = writep.successor()
-        }
-        readp = readp.advanced(by: Int(clen))
+  /// The character of the bytes at `i` (up to `back`) and its length; a byte that is not UTF-8 is a character
+  private static func decode(_ b : Span<UInt8>, _ i : Int, _ back : Int) -> (UInt32, Int) {
+    let c = b[i]
+    if c < 0x80 || !wide { return (UInt32(c), 1) }
+    let need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1
+    if need > 1 && i + need <= back {
+      var v = UInt32(c) & (need == 2 ? 0x1F : need == 3 ? 0x0F : 0x07)
+      for k in 1..<need {
+        let x = b[i + k]
+        if x & 0xC0 != 0x80 { return (UInt32(c), 1) }
+        v = v << 6 | UInt32(x & 0x3F)
+      }
+      let least : UInt32 = need == 2 ? 0x80 : need == 3 ? 0x800 : 0x10000
+      if v >= least, Unicode.Scalar(v) != nil { return (v, need) }
     }
-    writep.pointee = 0
-    if termchar != 0, let pos = wcschr(key, termchar) {
-        pos.successor().pointee = 0
+    return (UInt32(c), 1)
+  }
+
+  /// The key, as the characters that are compared: folded if -f, with only letters and digits if -d, and ending
+  /// with the termination character
+  static func prepkey(_ string : String, _ o : CommandOptions) -> [UInt32] {
+    var key = [UInt32]()
+    // (the characters of the argument: its bytes, in the C locale)
+    let chars : [UInt32] = wide ? string.unicodeScalars.map { $0.value } : string.utf8.map { UInt32($0) }
+    for sc in chars {
+      var ch = sc
+      if o.fflag { ch = lower(ch) }
+      if !o.dflag || isAlnum(ch) { key.append(ch) }
+    }
+    if o.termchar != 0, let p = key.firstIndex(of: o.termchar) {
+      key.removeSubrange((p + 1)...)
     }
     return key
-}
+  }
 
-// -----------------------------------------------------------------------------
-// look()
-// -----------------------------------------------------------------------------
+  // MARK: searching
 
-func look(_ string: UnsafeMutablePointer<wchar_t>,
-          _ front: UnsafeMutablePointer<UInt8>,
-          _ back: UnsafeMutablePointer<UInt8>) -> Int32 {
-    let bs = binary_search(string, front, back)
-    let ls = linear_search(string, UnsafeMutablePointer(mutating: bs!), back)
-    if ls != nil {
-        print_from(string, UnsafeMutablePointer(mutating: ls!), back)
+  private enum Order { case less, equal, greater }
+
+  /// How the key compares with the line that starts at `s`: `.equal` if the key is a prefix of it
+  private func compare(_ b : Span<UInt8>, _ start : Int, _ back : Int) -> Order {
+    var k = 0
+    var s = start
+    let key = options.key
+    while k < key.count && s < back && b[s] != 10 {
+      var (ch, len) = look.decode(b, s, back)
+      if options.fflag { ch = look.lower(ch) }
+      if options.dflag && !look.isAlnum(ch) {
+        // (a character that is not a letter or digit is skipped)
+        s += len
+        continue
+      }
+      if key[k] != ch { return key[k] < ch ? .less : .greater }
+      k += 1
+      s += len
     }
-    return (ls != nil) ? 0 : 1
-}
+    return k < key.count ? .greater : .equal
+  }
 
-// -----------------------------------------------------------------------------
-// binary_search()
-// -----------------------------------------------------------------------------
-
-func binary_search(_ string: UnsafeMutablePointer<wchar_t>,
-                   _ front: UnsafeMutablePointer<UInt8>,
-                   _ back: UnsafeMutablePointer<UInt8>) -> UnsafeMutablePointer<CChar>? {
-    var p = front.advanced(by: (back - front) / 2)
-    // SKIP_PAST_NEWLINE: increment p until (p < back && *p != '\n'), then p++
-    while p < back && p.pointee != UInt8(ascii: "\n") {
-        p = p.successor()
+  /// The position after the newline that ends the line that `p` is in
+  private func skipPastNewline(_ b : Span<UInt8>, _ p : Int, _ back : Int) -> Int {
+    var p = p
+    while p < back {
+      let c = b[p]
+      p += 1
+      if c == 10 { break }
     }
+    return p
+  }
+
+  private func binarySearch(_ b : Span<UInt8>, _ front : Int, _ back : Int) -> Int {
+    var front = front, back = back
+    var p = skipPastNewline(b, front + (back - front) / 2, back)
+    // (if the file changes underneath, this doesn't go on for ever)
     while p < back && back > front {
-        if compare(string, p, back) == GREATER {
-            front = p
-        } else {
-            back = p
-        }
-        p = front.advanced(by: (back - front) / 2)
-        while p < back && p.pointee != UInt8(ascii: "\n") {
-            p = p.successor()
-        }
+      if compare(b, p, back) == .greater {
+        front = p
+      } else {
+        back = p
+      }
+      p = skipPastNewline(b, front + (back - front) / 2, back)
     }
-    // Return front as a CChar pointer.
-    return front.withMemoryRebound(to: CChar.self, capacity: 1) { $0 }
-}
+    return front
+  }
 
-// -----------------------------------------------------------------------------
-// linear_search()
-// -----------------------------------------------------------------------------
-
-func linear_search(_ string: UnsafeMutablePointer<wchar_t>,
-                   _ front: UnsafeMutablePointer<UInt8>,
-                   _ back: UnsafeMutablePointer<UInt8>) -> UnsafeMutablePointer<CChar>? {
-    var f = front
-    while f < back {
-        switch compare(string, f, back) {
-        case EQUAL:
-            return f.withMemoryRebound(to: CChar.self, capacity: 1) { $0 }
-        case LESS:
-            return nil
-        case GREATER:
-            break
-        default:
-            break
-        }
-        while f < back && f.pointee != UInt8(ascii: "\n") {
-            f = f.successor()
-        }
+  private func linearSearch(_ b : Span<UInt8>, _ front : Int, _ back : Int) -> Int? {
+    var front = front
+    while front < back {
+      switch compare(b, front, back) {
+        case .equal: return front
+        case .less: return nil
+        case .greater: break
+      }
+      front = skipPastNewline(b, front, back)
     }
     return nil
-}
+  }
 
-// -----------------------------------------------------------------------------
-// print_from()
-// -----------------------------------------------------------------------------
-
-func print_from(_ string: UnsafeMutablePointer<wchar_t>,
-                _ front: UnsafeMutablePointer<UInt8>,
-                _ back: UnsafeMutablePointer<UInt8>) {
-    var f = front
-    while f < back && compare(string, f, back) == EQUAL {
-        while f < back && f.pointee != UInt8(ascii: "\n") {
-            if putchar(Int32(f.pointee)) == EOF {
-                err(2, "stdout")
-            }
-            f = f.successor()
-        }
-        if putchar(Int32(10)) == EOF {
-            err(2, "stdout")
-        }
+  /// Writes the lines that the key begins; false if there are none
+  private func lookIn(_ b : Span<UInt8>) -> Bool {
+    let back = b.count
+    let bs = binarySearch(b, 0, back)
+    guard var front = linearSearch(b, bs, back) else { return false }
+    var out = [UInt8]()
+    while front < back && compare(b, front, back) == .equal {
+      while front < back && b[front] != 10 {
+        out.append(b[front])
+        front += 1
+      }
+      out.append(10)
+      front += 1
     }
-}
+    try? FileDescriptor.standardOutput.writeAll(out)
+    return true
+  }
 
-// -----------------------------------------------------------------------------
-// compare()
-// -----------------------------------------------------------------------------
-
-func compare(_ s1: UnsafeMutablePointer<wchar_t>,
-             _ s2: UnsafeMutablePointer<UInt8>,
-             _ back: UnsafeMutablePointer<UInt8>) -> Int32 {
-    var s1Ptr = s1
-    var s2Ptr = s2
-    var ch1: wchar_t = 0, ch2: wchar_t = 0
-    var len2: size_t = 0
-    while s1Ptr.pointee != 0 && s2Ptr < back && s2Ptr.pointee != UInt8(ascii: "\n") {
-        ch1 = s1Ptr.pointee
-        len2 = mbrtowc(&ch2, s2Ptr, back - s2Ptr, nil)
-        if len2 == size_t(bitPattern: -1) || len2 == size_t(bitPattern: -2) {
-            ch2 = wchar_t(s2Ptr.pointee)
-            len2 = 1
-        }
-        if fflag != 0 {
-            ch2 = towlower(ch2)
-        }
-        if dflag != 0 && iswalnum(ch2) == 0 {
-            s1Ptr = s1Ptr.advanced(by: -1)
-            continue
-        }
-        if ch1 != ch2 {
-            return (ch1 < ch2) ? LESS : GREATER
-        }
-        s1Ptr = s1Ptr.successor()
-        s2Ptr = s2Ptr.advanced(by: Int(len2))
+  func runCommand() throws(CmdErr) {
+    var match = 1
+    for file in options.files {
+      let mapped : MappedFile
+      do {
+        // (the system look maps the file: that fails for a directory)
+        mapped = try MappedFile(forReading: file)
+      } catch {
+        throw CmdErr(2, "\(file): \(error)")
+      }
+      if mapped.count == 0 { continue }
+      if mapped.withSpan({ lookIn($0) }) { match = 0 }
     }
-    return (s1Ptr.pointee != 0) ? GREATER : EQUAL
+    if match != 0 { throw CmdErr(1) }
+  }
 }
-
-// -----------------------------------------------------------------------------
-// usage()
-// -----------------------------------------------------------------------------
-
-func usage() -> Never {
-    fprintf(stderr, "usage: look [-df] [-t char] string [file ...]\n")
-    exit(2)
-}
-
-// -----------------------------------------------------------------------------
-// Entry Point
-// -----------------------------------------------------------------------------
-
-_ = main(CommandLine.argc, CommandLine.unsafeArgv)

@@ -61,7 +61,7 @@ func generateTargets() -> [Target] {
   let sourceURL = packageRoot().appendingPathComponent("Sources")
   let cd = try! FileManager.default.contentsOfDirectory(atPath: sourceURL.path)
 
-  let skipForNow = ["ed", "look", "sort"]
+  let skipForNow = ["ed"]
 
   for i in cd {
     if i == ".DS_Store" { continue}
@@ -87,7 +87,7 @@ func generateTargets() -> [Target] {
 
 func generateTestTargets() -> [Target] {
   var res = [Target]()
-  let skipTestsForNow : [String] = ["edTest", "lookTest", "sortTest"]
+  let skipTestsForNow : [String] = ["edTest"]
 
   let testurl = packageRoot().appendingPathComponent("Tests")
   let cd = try! FileManager.default.contentsOfDirectory(atPath: testurl.path)

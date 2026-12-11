@@ -124,7 +124,7 @@ z b m f
     try await run(output: inp, args: "-b", inf)
     try await run(withStdin: inp, output: inp, args: "-b")
     try await run(args: inf) { po in
-      try await self.run(withStdin: po.string, status: 1, error: /disorder/, args: "-c", "-r")
+      try await self.run(withStdin: try po.string(encoded: .utf8), status: 1, error: /disorder/, args: "-c", "-r")
     }
     rm(inf)
   }
@@ -307,7 +307,7 @@ a 1
 
     try await run(args: cols + [inf]) { po in
       #expect(po.code == 0)
-      try await self.run(withStdin: po.string, args: "-c", "-t:", "-k\(n)n")
+      try await self.run(withStdin: try po.string(encoded: .utf8), args: "-c", "-t:", "-k\(n)n")
     }
   }
   
@@ -493,7 +493,7 @@ x
     defer { rm(oo) }
     rm(oo)
     try await run(args: "/dev/null", "-o", oo)
-    let _ = try FileMetadata(for: oo)
+    #expect(try oo.stat().type == .regular)
   }
   
   @Test("Tests the -r flag")
@@ -718,7 +718,7 @@ y c o e
     let inf = try tmpfile("+0", inp)
     defer { rm(inf) }
 
-    try await run(output: inp, args: "--", "+0")
+    try await run(output: inp, args: "--", "+0", cd: tmpdir())
   }
   
   @Test("Tests +- addressing: apparently nonmonotone field specs")

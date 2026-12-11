@@ -8,14 +8,11 @@ import ShellTesting
   let cmd = "look"
   let suiteBundle = "text_cmds_lookTest"
 
-  @Test func basic() async throws {
-    let input = "The merit of all things\nlies\nin their difficulty\n"
-    let op = """
-                     The merit of all things
-                               lies
-                       in their difficulty
+  @Test("Without arguments look prints the usage message") func usage() async throws {
+    try await run(status: 2, error: /usage: look/, args: [])
+  }
 
-"""
-    try await run(withStdin: input, output: op, args: "-c")
+  @Test("Without a file, the words of the system are searched, ignoring case and punctuation") func default_words() async throws {
+    try await run(output: /^apple$/.anchorsMatchLineEndings(), args: "APPLE")
   }
 }
