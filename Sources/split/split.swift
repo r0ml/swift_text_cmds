@@ -507,7 +507,7 @@ usage: split [-cd] [-l line_count] [-a suffix_length] [file [prefix]]
       
       do {
         if !options.clobber {
-          if let _ = try? FilePath(state.fname+fpnt).stat() {
+          if let _ = try? FilePath(state.fname+fpnt).stat(followTargetSymlink: false) {
             continue
           }
         }

@@ -421,7 +421,7 @@ extension bintrans {
     else {
       var flags = FileDescriptor.OpenOptions.create.union(.exclusiveCreate)
       do {
-        var st = try FilePath(d.outFile).stat()
+        var st = try FilePath(d.outFile).stat(followTargetSymlink: false)
 //      if (Darwin.lstat(d.outFile, &st) == 0) {
         if d.options.iflag && st.type != .fifo {
           warnc(Errno.fileExists.rawValue, "\(d.inFile): \(d.outFile)")
