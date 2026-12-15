@@ -367,7 +367,7 @@ extension bintrans {
     
    //  if isEOF { return EOF }
     
-    guard let fileMode = FileMode(parsing: modestr) else {
+    guard let fileMode = try? FileMode(parsing: modestr) else {
       warnx("\(modestr): unable to parse file mode")
       return 1
     }
@@ -421,7 +421,7 @@ extension bintrans {
     else {
       var flags = FileDescriptor.OpenOptions.create.union(.exclusiveCreate)
       do {
-        var st = try FilePath(d.outFile).stat(followTargetSymlink: false)
+        let st = try FilePath(d.outFile).stat(followTargetSymlink: false)
 //      if (Darwin.lstat(d.outFile, &st) == 0) {
         if d.options.iflag && st.type != .fifo {
           warnc(Errno.fileExists.rawValue, "\(d.inFile): \(d.outFile)")

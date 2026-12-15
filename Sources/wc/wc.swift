@@ -42,7 +42,6 @@
  */
 
 import CMigration
-import Atomics
 
 // FIXME: ios cannot resolve libxo
 import libxo
@@ -109,6 +108,7 @@ import libxo
   
   
   func runCommand() throws(CmdErr) {
+    Signal.information.install(.handler(siginfo_handler))
     xo_open_container("wc")
     xo_open_list("file")
     
@@ -149,11 +149,11 @@ import libxo
   func show_cnt(file : String, linect : UInt, wordct : UInt, charct : UInt, llct : UInt) {
     var xop : OpaquePointer?
     
-    if !siginfo.load(ordering: .relaxed) {
+    if !(siginfo != 0) {
       xop = nil
     } else {
       xop = options.stderr_handle!
-      siginfo.store(false, ordering: .relaxed)
+      siginfo = 0
     }
 
     if options.doline {
@@ -255,7 +255,7 @@ import libxo
           try? fh.close()
           return true
         }
-        if siginfo.load(ordering: . relaxed) {
+        if (siginfo != 0) {
           show_cnt(file: file, linect: linect, wordct: wordct, charct: charct, llct: llct);
         }
         charct += len;
@@ -296,7 +296,7 @@ import libxo
         
         var i = 0
         while i < buf.count {
-          if siginfo.load(ordering: .relaxed) {
+          if (siginfo != 0) {
             show_cnt(file: file, linect: linect, wordct: wordct, charct: charct, llct: llct);
           }
           var clen : Int
@@ -382,16 +382,15 @@ import libxo
   
 }
 
-// var siginfo : sig_atomic_t = 0
-let siginfo = ManagedAtomic<Bool>(false) //  Mutex<Bool> = Mutex(false)
+/// Set by the SIGINFO handler, read (and cleared) by the counting code.  As in the C original, a `sig_atomic_t` is all
+/// that a signal handler may safely touch.
+nonisolated(unsafe) var siginfo : sig_atomic_t = 0
 
-func siginfo_handler(_ sig : Int) {
-  siginfo.store(true, ordering: .relaxed) //  { $0 = true }
-}
+let siginfo_handler : @convention(c) (Int32) -> Void = { _ in siginfo = 1 }
 
 func reset_siginfo() {
   Signal.information.install(.default)
-  siginfo.store(false, ordering: .relaxed)
+  siginfo = 0
 }
 
 
